@@ -1,6 +1,7 @@
 {
   "version": "0.0.1",
   "configurations": [
-    { "name": "daily-dial", "runtimeExecutable": "npx", "runtimeArgs": ["vite", "--port", "5173", "--strictPort"], "port": 5173 }
+    { "name": "daily-dial", "runtimeExecutable": "npx", "runtimeArgs": ["vite", "--port", "5173", "--strictPort"], "port": 5173 },
+    { "name": "pages-preview", "runtimeExecutable": "sh", "runtimeArgs": ["-c", "BASE_PATH=/daily-dial/ exec npx vite preview --port 4173 --strictPort"], "port": 4173 }
   ]
 }

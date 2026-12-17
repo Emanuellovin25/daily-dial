@@ -137,7 +137,7 @@ export default function Settings() {
               <Plus size={16} /> Add a session
             </button>
           </Card>
-          <Button variant="secondary" className="mt-3 w-full" disabled={!s.slots.length} onClick={() => download('calling-sessions.ics', sessionsIcs(s.slots, location.origin))}>
+          <Button variant="secondary" className="mt-3 w-full" disabled={!s.slots.length} onClick={() => download('calling-sessions.ics', sessionsIcs(s.slots, location.origin + import.meta.env.BASE_URL))}>
             <CalendarPlus size={18} /> Add sessions to my calendar
           </Button>
           <p className="mt-1.5 px-1 text-xs text-slate-500">Downloads a calendar file with repeating events and a 10-minute reminder. Open it on your phone to add it. Download it again if you change the times.</p>

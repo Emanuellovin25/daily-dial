@@ -22,9 +22,15 @@ npm run dev
 
 Tests: `npm test`. Type check: `npm run typecheck`.
 
-## Deploy (free)
+## Live app
 
-Any static host with HTTPS works (needed for the PWA). Cloudflare Pages or Netlify read `public/_headers` for the security headers.
+https://emanuellovin25.github.io/daily-dial/
+
+Every push to `main` runs the tests and deploys to GitHub Pages (`.github/workflows/deploy.yml`). Without sync, all data stays in the browser of the device you use: install it to the home screen and download a backup now and then (Settings → Your data).
+
+## Deploy elsewhere (free)
+
+Any static host with HTTPS works (needed for the PWA). Cloudflare Pages or Netlify read `public/_headers` for the security headers; on GitHub Pages the build puts the Content-Security-Policy in a meta tag instead.
 
 - Build command: `npm run build`
 - Output folder: `dist`
@@ -38,7 +44,7 @@ On the phone, open the site, then **Share → Add to Home Screen** (iPhone, Safa
 2. SQL editor → paste and run `supabase/schema.sql`. It creates one table with row-level security so each user only sees their own rows.
 3. Authentication → Email templates → **Magic Link**: make sure the body contains `{{ .Token }}` so the email shows a 6-digit code (codes work inside the installed iPhone app; links open in Safari instead).
 4. Authentication → URL configuration → Site URL: your deployed URL.
-5. Project Settings → API → copy the URL and anon key into the host's environment variables, redeploy.
+5. Project Settings → API → copy the URL and anon key into the host's environment variables (on GitHub: Settings → Secrets and variables → Actions → Variables, named `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`), redeploy.
 6. In the app: Settings → Sync → sign in with your email on the laptop, then on the phone.
 7. After your own account exists: Authentication → Providers → Email → turn off **Allow new users to sign up**, so nobody else can create an account in your project.
 
