@@ -1,0 +1,264 @@
+import { useEffect, useState } from 'react'
+import { useLiveQuery } from 'dexie-react-hooks'
+import { CalendarPlus, ExternalLink, MapPin, Phone, Trash2 } from 'lucide-react'
+import { db, saveOne } from '../db'
+import { eraseContact, logCall, undoCall } from '../lib/actions'
+import { fmtWhen, toLocalInput } from '../lib/dates'
+import { todayHours } from '../lib/hours'
+import { download, eventIcs } from '../lib/ics'
+import { formatPhone } from '../lib/phone'
+import { OUTCOME_LABEL, STAGE_LABEL, type Contact, type Outcome, type Stage } from '../types'
+import { Badge, Button, Card, Field, PageHeader, Sheet, cx, inputCls, useNow, useSettings, useToast } from '../components/ui'
+import { ContactFacts, OutcomePanel, STAGE_TONE, presetDates } from '../components/contact'
+
+const STAGES: Stage[] = ['new', 'attempted', 'talked', 'interested', 'demo', 'won', 'lost', 'dnc', 'invalid']
+
+export default function ContactDetail({ id }: { id: string }) {
+  const now = useNow()
+  const toast = useToast()
+  const settings = useSettings()
+  const c = useLiveQuery(() => db.contacts.get(id), [id])
+  const calls = useLiveQuery(() => db.calls.where('contactId').equals(id).reverse().sortBy('at'), [id])
+  const lists = useLiveQuery(() => db.lists.toArray(), [])
+  const [note, setNote] = useState('')
+  const [notes, setNotes] = useState('')
+  const [editFollow, setEditFollow] = useState(false)
+  const [when, setWhen] = useState('')
+  const [followNote, setFollowNote] = useState('')
+  const [confirmErase, setConfirmErase] = useState(false)
+
+  useEffect(() => setNotes(c?.notes ?? ''), [c?.id, c?.notes])
+
+  if (c === undefined) return <PageHeader title="" back />
+  if (!c || c.deleted)
+    return (
+      <>
+        <PageHeader title="Contact not found" back />
+        <p className="px-4 text-slate-500">It may have been erased.</p>
+      </>
+    )
+
+  const update = (patch: Partial<Contact>) => saveOne('contacts', { ...c, ...patch })
+  const defaultTime = settings.slots[0]?.start ?? '10:00'
+
+  const save = async (o: Outcome, opts: { followUpAt?: string; note?: string }) => {
+    const undo = await logCall(c, o, opts)
+    setNote('')
+    toast(`Logged: ${OUTCOME_LABEL[o]}`, { label: 'Undo', run: () => undoCall(undo) })
+  }
+
+  const hoursToday = todayHours(c.hours, now)
+  const memberOf = (lists ?? []).filter((l) => c.listIds.includes(l.id) && !l.deleted)
+  const extras = Object.entries(c.extras ?? {}).filter(([, v]) => v)
+
+  return (
+    <>
+      <PageHeader title={c.company} subtitle={c.person} back />
+      <div className="space-y-4 px-4 pb-8">
+        <Card className="space-y-3 p-4">
+          <ContactFacts c={c} now={now} />
+          <div className="space-y-1 text-sm text-slate-600 dark:text-slate-300">
+            {(c.address || c.area) && (
+              <div className="flex gap-1.5">
+                <MapPin size={16} className="mt-0.5 shrink-0" aria-hidden /> {c.address || c.area}
+              </div>
+            )}
+            {hoursToday && <div>Today: {hoursToday}</div>}
+            {c.website && (
+              <a href={c.website} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 font-medium text-sky-700 dark:text-sky-400">
+                <ExternalLink size={14} aria-hidden /> {new URL(c.website).hostname.replace(/^www\./, '')}
+              </a>
+            )}
+          </div>
+          <a
+            href={`tel:${c.phone}`}
+            className="flex h-14 items-center justify-center gap-2 rounded-2xl bg-emerald-600 text-lg font-semibold text-white hover:bg-emerald-700"
+          >
+            <Phone size={20} aria-hidden /> {formatPhone(c.phone)}
+          </a>
+        </Card>
+
+        <Card className="space-y-3 p-4">
+          <div className="flex items-center justify-between gap-3">
+            <label className="text-sm font-medium" htmlFor="stage">
+              Stage
+            </label>
+            <select id="stage" value={c.stage} onChange={(e) => update({ stage: e.target.value as Stage })} className={cx(inputCls, 'w-auto!')}>
+              {STAGES.map((s) => (
+                <option key={s} value={s}>
+                  {STAGE_LABEL[s]}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-sm font-medium">Follow-up</div>
+              <div className="text-sm text-slate-500">
+                {c.followUpAt ? fmtWhen(c.followUpAt, now) : c.retryAt ? `Retry ${fmtWhen(c.retryAt, now)}` : 'None'}
+              </div>
+              {c.followUpNote && <div className="mt-1 text-sm">{c.followUpNote}</div>}
+            </div>
+            <div className="flex shrink-0 gap-2">
+              {c.followUpAt && (
+                <Button size="sm" variant="ghost" onClick={() => update({ followUpAt: undefined, followUpNote: undefined })}>
+                  Clear
+                </Button>
+              )}
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  setWhen(toLocalInput(c.followUpAt ? new Date(c.followUpAt) : presetDates(new Date(), defaultTime)[1].at))
+                  setFollowNote(c.followUpNote ?? '')
+                  setEditFollow(true)
+                }}
+              >
+                {c.followUpAt ? 'Change' : 'Set'}
+              </Button>
+            </div>
+          </div>
+          {c.stage === 'demo' && c.followUpAt && (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() =>
+                download(
+                  `demo-${c.company.slice(0, 30).replace(/[^\w]+/g, '-')}.ics`,
+                  eventIcs({
+                    id: `demo-${c.id}-${c.followUpAt}`,
+                    title: `Demo: ${c.company}`,
+                    start: new Date(c.followUpAt!),
+                    minutes: 30,
+                    description: [c.person, formatPhone(c.phone), c.followUpNote].filter(Boolean).join('\n'),
+                  }),
+                )
+              }
+            >
+              <CalendarPlus size={16} /> Add demo to calendar
+            </Button>
+          )}
+          {memberOf.length > 0 && (
+            <div className="flex flex-wrap gap-1">
+              {memberOf.map((l) => (
+                <Badge key={l.id}>{l.name}</Badge>
+              ))}
+            </div>
+          )}
+        </Card>
+
+        <section>
+          <h2 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-slate-500">Log a call</h2>
+          <OutcomePanel onSave={save} defaultTime={defaultTime} note={note} setNote={setNote} />
+        </section>
+
+        <Card className="p-4">
+          <Field label="Notes">
+            <textarea
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              onBlur={() => notes !== (c.notes ?? '') && update({ notes })}
+              rows={4}
+              className={cx(inputCls, 'resize-y')}
+            />
+          </Field>
+        </Card>
+
+        <section>
+          <h2 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-slate-500">History</h2>
+          <Card className="divide-y divide-slate-100 dark:divide-slate-800">
+            {(calls ?? []).filter((x) => !x.deleted).length === 0 && <p className="p-4 text-sm text-slate-500">No calls yet.</p>}
+            {(calls ?? [])
+              .filter((x) => !x.deleted)
+              .map((x) => (
+                <div key={x.id} className="px-4 py-3 text-sm">
+                  <div className="flex justify-between gap-2">
+                    <span className="font-medium">{OUTCOME_LABEL[x.outcome]}</span>
+                    <span className="text-slate-500">{fmtWhen(x.at, now)}</span>
+                  </div>
+                  {x.note && <p className="mt-1 text-slate-600 dark:text-slate-300">{x.note}</p>}
+                </div>
+              ))}
+          </Card>
+        </section>
+
+        {extras.length > 0 && (
+          <details className="rounded-2xl bg-white ring-1 ring-slate-200 dark:bg-slate-900 dark:ring-slate-800">
+            <summary className="cursor-pointer px-4 py-3 text-sm font-medium">More info from the file ({extras.length})</summary>
+            <dl className="divide-y divide-slate-100 px-4 pb-2 text-sm dark:divide-slate-800">
+              {extras.map(([k, v]) => (
+                <div key={k} className="py-2">
+                  <dt className="text-xs text-slate-500">{k}</dt>
+                  <dd className="break-words">{v}</dd>
+                </div>
+              ))}
+            </dl>
+          </details>
+        )}
+
+        <div className="flex flex-wrap gap-2 pt-2">
+          {c.stage !== 'dnc' && (
+            <Button variant="danger" size="sm" onClick={() => update({ stage: 'dnc', followUpAt: undefined, retryAt: undefined })}>
+              Mark do not call
+            </Button>
+          )}
+          <Button variant="danger" size="sm" onClick={() => setConfirmErase(true)}>
+            <Trash2 size={16} /> Erase contact
+          </Button>
+        </div>
+      </div>
+
+      <Sheet open={editFollow} onClose={() => setEditFollow(false)} title="Follow-up">
+        <div className="grid grid-cols-3 gap-2">
+          {presetDates(new Date(), defaultTime).map((p) => (
+            <button
+              key={p.label}
+              onClick={() => setWhen(toLocalInput(p.at))}
+              className="rounded-xl px-2 py-2.5 text-sm font-medium ring-1 ring-slate-300 hover:bg-slate-50 dark:ring-slate-700 dark:hover:bg-slate-800"
+            >
+              {p.label}
+            </button>
+          ))}
+        </div>
+        <div className="mt-4 space-y-3">
+          <Field label="Date and time">
+            <input type="datetime-local" value={when} onChange={(e) => setWhen(e.target.value)} className={inputCls} />
+          </Field>
+          <Field label="Note">
+            <textarea value={followNote} onChange={(e) => setFollowNote(e.target.value)} rows={2} className={cx(inputCls, 'resize-none')} />
+          </Field>
+          <Button
+            className="w-full"
+            onClick={async () => {
+              await update({ followUpAt: new Date(when).toISOString(), followUpNote: followNote || undefined, retryAt: undefined })
+              setEditFollow(false)
+            }}
+          >
+            Save follow-up
+          </Button>
+        </div>
+      </Sheet>
+
+      <Sheet open={confirmErase} onClose={() => setConfirmErase(false)} title="Erase this contact?">
+        <p className="text-sm text-slate-600 dark:text-slate-300">
+          This removes {c.company}, its notes and call notes from this device and from sync. It cannot be undone. Use it when someone asks you to delete their data.
+        </p>
+        <div className="mt-4 flex gap-2">
+          <Button variant="secondary" className="flex-1" onClick={() => setConfirmErase(false)}>
+            Cancel
+          </Button>
+          <Button
+            className="flex-1 !bg-red-600 !text-white"
+            onClick={async () => {
+              await eraseContact(c)
+              setConfirmErase(false)
+              history.back()
+            }}
+          >
+            Erase
+          </Button>
+        </div>
+      </Sheet>
+    </>
+  )
+}

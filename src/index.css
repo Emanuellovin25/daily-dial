@@ -1,0 +1,26 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: light dark;
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  -webkit-tap-highlight-color: transparent;
+  font-feature-settings: "tnum" 1;
+}
+
+html, body { overscroll-behavior-y: none; }
+body { @apply bg-slate-100 text-slate-900 antialiased dark:bg-slate-950 dark:text-slate-100; }
+
+.pb-safe { padding-bottom: max(env(safe-area-inset-bottom), 0.5rem); }
+.pt-safe { padding-top: env(safe-area-inset-top); }
+
+:focus-visible { outline: 2px solid var(--color-emerald-500); outline-offset: 2px; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+/* Chart series colours (validated for colour-blind separation on both surfaces). */
+:root { --viz-calls: #257de0; --viz-answered: #f47230; --viz-demo: #00b894; }
+@media (prefers-color-scheme: dark) {
+  :root { --viz-calls: #338ced; --viz-answered: #e76624; --viz-demo: #00a888; }
+}
