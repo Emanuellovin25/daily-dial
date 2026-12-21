@@ -4,6 +4,7 @@ import { normalizePhone } from './phone'
 export type Field =
   | 'company'
   | 'person'
+  | 'email'
   | 'phone'
   | 'website'
   | 'area'
@@ -13,12 +14,14 @@ export type Field =
   | 'hours'
   | 'tier'
   | 'notes'
+  | 'hook'
   | 'extra'
   | 'skip'
 
 export const FIELD_LABEL: Record<Field, string> = {
   company: 'Company',
   person: 'Contact person',
+  email: 'Email',
   phone: 'Phone',
   website: 'Website',
   area: 'Area / city',
@@ -28,6 +31,7 @@ export const FIELD_LABEL: Record<Field, string> = {
   hours: 'Opening hours',
   tier: 'Tier',
   notes: 'Notes',
+  hook: 'Opening detail',
   extra: 'Keep as extra info',
   skip: 'Ignore',
 }
@@ -53,6 +57,8 @@ const SYNONYMS: [Field, string[]][] = [
   ['hours', ['orar saptamanal', 'orar', 'hours', 'horario', 'opening hours']],
   ['tier', ['lead tier', 'tier']],
   ['notes', ['notes', 'note', 'notas', 'notite']],
+  ['email', ['email', 'e mail', 'mail', 'correo', 'correo electronico']],
+  ['hook', ['hook', 'opening detail', 'detaliu de deschidere', 'detaliu', 'gancho', 'detalle']],
 ]
 
 /** Columns that only make sense inside another tool; ignored by default. */
@@ -91,6 +97,8 @@ export interface ParsedRow {
   phone: string
   company: string
   person?: string
+  email?: string
+  hook?: string
   website?: string
   area?: string
   address?: string

@@ -1,18 +1,22 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
-import { CalendarPlus, Download, Plus, Trash2 } from 'lucide-react'
+import { CalendarPlus, Download, Plus, Trash2, X } from 'lucide-react'
 import Papa from 'papaparse'
-import { db, getSettings, save, saveOne } from '../db'
+import { db, save, updateSettings } from '../db'
 import { ensurePlan } from '../lib/actions'
-import { dayKey, iso, uid } from '../lib/dates'
+import { addDays, dayKey, fmtDate, fmtDay, fromKey, iso, uid, weekday } from '../lib/dates'
+import { calOf } from '../lib/calendar'
+import { fitNote } from '../lib/queue'
+import { DEFAULT_SCRIPTS, SCRIPT_KEYS, SCRIPT_NAME } from '../lib/scripts'
 import { download, sessionsIcs } from '../lib/ics'
+import { upgradeLocal } from '../lib/migrate'
 import { currentEmail, getSyncState, sendCode, signOut, subscribeSync, syncConfigured, syncNow, verifyCode } from '../lib/sync'
-import { STAGE_LABEL, type Kind, type NewOrder, type SessionSlot, type Settings as S } from '../types'
+import { STAGE_LABEL, type Kind, type NewOrder, type ScriptKey, type SessionSlot, type Settings as S } from '../types'
 import { Button, Card, Field, PageHeader, Sheet, cx, inputCls, useSettings, useToast } from '../components/ui'
 
 const DAY_LETTERS = ['S', 'M', 'T', 'W', 'T', 'F', 'S']
 const DAY_ORDER = [1, 2, 3, 4, 5, 6, 0]
 
-function Num({ label, hint, value, min, max, onChange }: { label: string; hint?: string; value: number; min: number; max: number; onChange: (n: number) => void }) {
+function Num({ label, hint, value, min, max, step = 1, onChange }: { label: string; hint?: string; value: number; min: number; max: number; step?: number; onChange: (n: number) => void }) {
   return (
     <div className="flex items-center justify-between gap-4 px-4 py-3">
       <div>
@@ -20,7 +24,7 @@ function Num({ label, hint, value, min, max, onChange }: { label: string; hint?:
         {hint && <div className="text-xs text-slate-500">{hint}</div>}
       </div>
       <div className="flex items-center gap-1">
-        <button aria-label={`Less ${label}`} onClick={() => onChange(Math.max(min, value - 1))} className="h-9 w-9 rounded-lg ring-1 ring-slate-300 dark:ring-slate-700">
+        <button aria-label={`Less ${label}`} onClick={() => onChange(Math.max(min, value - step))} className="h-9 w-9 rounded-lg ring-1 ring-slate-300 dark:ring-slate-700">
           −
         </button>
         <input
@@ -36,7 +40,7 @@ function Num({ label, hint, value, min, max, onChange }: { label: string; hint?:
           }}
           className="h-9 w-14 rounded-lg border border-slate-300 bg-transparent text-center dark:border-slate-700"
         />
-        <button aria-label={`More ${label}`} onClick={() => onChange(Math.min(max, value + 1))} className="h-9 w-9 rounded-lg ring-1 ring-slate-300 dark:ring-slate-700">
+        <button aria-label={`More ${label}`} onClick={() => onChange(Math.min(max, value + step))} className="h-9 w-9 rounded-lg ring-1 ring-slate-300 dark:ring-slate-700">
           +
         </button>
       </div>
@@ -49,10 +53,7 @@ export default function Settings() {
   const toast = useToast()
   const [eraseAll, setEraseAll] = useState(false)
 
-  const update = async (patch: Partial<S>) => {
-    const cur = await getSettings()
-    await saveOne('settings', { ...cur, ...patch })
-  }
+  const update = (patch: Partial<S>) => updateSettings(patch)
 
   const setSlot = (slot: SessionSlot) => update({ slots: s.slots.map((x) => (x.id === slot.id ? slot : x)) })
 
@@ -61,11 +62,16 @@ export default function Settings() {
       <PageHeader title="Settings" />
       <div className="space-y-5 px-4 pb-10">
         <section>
-          <h2 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-slate-500">Daily target</h2>
+          <h2 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-slate-500">Every calling day</h2>
           <Card className="divide-y divide-slate-100 dark:divide-slate-800">
-            <Num label="Calls per day" hint="Follow-ups count first, new contacts fill the rest" value={s.dailyTarget} min={1} max={300} onChange={(n) => update({ dailyTarget: n })} />
-            <Num label="Tries per contact" hint="After this many unanswered calls, it is closed" value={s.maxAttempts} min={1} max={10} onChange={(n) => update({ maxAttempts: n })} />
-            <Num label="Days between tries" hint="Working days" value={s.retryGapDays} min={1} max={30} onChange={(n) => update({ retryGapDays: n })} />
+            <Num label="Calls per day" hint="Follow-ups and tries first, then new contacts" value={s.dailyTarget} min={1} max={400} step={10} onChange={(n) => update({ dailyTarget: n })} />
+            <Num label="New contacts per day" hint="Part of the calls per day" value={s.dailyNew} min={0} max={200} step={5} onChange={(n) => update({ dailyNew: n })} />
+            {fitNote(s.dailyTarget, s.dailyNew, s.maxAttempts) && (
+              <p className="px-4 py-3 text-sm text-amber-800 dark:text-amber-300">{fitNote(s.dailyTarget, s.dailyNew, s.maxAttempts)}</p>
+            )}
+            <Num label="Calls per round" hint="Unanswered calls before a pause" value={s.maxAttempts} min={1} max={10} onChange={(n) => update({ maxAttempts: n })} />
+            <Num label="Pause after a round" hint="Days before a new round starts" value={s.pauseDays} min={7} max={365} step={10} onChange={(n) => update({ pauseDays: n })} />
+            <Num label="Value of a client" hint="€ a month, for the pipeline. Each clinic can have its own." value={s.dealValue} min={0} max={100000} step={100} onChange={(n) => update({ dealValue: n })} />
             <div className="flex items-center justify-between gap-4 px-4 py-3">
               <label htmlFor="order" className="text-[15px] font-medium">
                 Pick new contacts
@@ -77,12 +83,15 @@ export default function Settings() {
               </select>
             </div>
           </Card>
+          <p className="mt-1.5 px-1 text-xs text-slate-500">
+            A round is up to {s.maxAttempts} calls over two weeks: the next calling day, then every other one. Calls 1, 3 and 5 go in the morning, 2 and 4 in the afternoon.
+          </p>
           <Button
             variant="ghost"
             size="sm"
             className="mt-2"
             onClick={async () => {
-              await ensurePlan(new Date(), { listFilter: (await db.plans.get(dayKey()))?.listFilter ?? null })
+              await ensurePlan(new Date(), {})
               toast("Today's list rebuilt")
             }}
           >
@@ -92,6 +101,7 @@ export default function Settings() {
 
         <section>
           <h2 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-slate-500">Calling sessions</h2>
+          <p className="mb-2 px-1 text-xs text-slate-500">Times are Spain's. The days you pick here are your calling days; on other days nothing new is planned.</p>
           <Card className="divide-y divide-slate-100 dark:divide-slate-800">
             {s.slots.map((slot) => (
               <div key={slot.id} className="space-y-3 px-4 py-3">
@@ -133,21 +143,50 @@ export default function Settings() {
                 </div>
               </div>
             ))}
-            <button onClick={() => update({ slots: [...s.slots, { id: uid(), days: [1, 2, 3, 4, 5], start: '16:30', minutes: 60 }] })} className="flex w-full items-center gap-2 px-4 py-3 text-sm font-medium">
+            <button onClick={() => update({ slots: [...s.slots, { id: uid(), days: [2, 3, 4, 5], start: '16:30', minutes: 60 }] })} className="flex w-full items-center gap-2 px-4 py-3 text-sm font-medium">
               <Plus size={16} /> Add a session
             </button>
           </Card>
-          <Button variant="secondary" className="mt-3 w-full" disabled={!s.slots.length} onClick={() => download('calling-sessions.ics', sessionsIcs(s.slots, location.origin + import.meta.env.BASE_URL))}>
+          <Button variant="secondary" className="mt-3 w-full" disabled={!s.slots.length} onClick={() => download('calling-sessions.ics', sessionsIcs(s.slots, location.origin + import.meta.env.BASE_URL, s.holidays))}>
             <CalendarPlus size={18} /> Add sessions to my calendar
           </Button>
           <p className="mt-1.5 px-1 text-xs text-slate-500">Downloads a calendar file with repeating events and a 10-minute reminder. Open it on your phone to add it. Download it again if you change the times.</p>
         </section>
 
+        <Holidays value={s.holidays} days={calOf(s).days} onChange={(holidays) => update({ holidays })} />
+
         <section>
-          <h2 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-slate-500">Default script</h2>
-          <Card className="p-4">
-            <ScriptField value={s.opener ?? ''} onSave={(opener) => update({ opener })} />
+          <h2 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-slate-500">On the call</h2>
+          <Card className="space-y-4 p-4">
+            <div className="grid grid-cols-2 gap-3">
+              <TextSetting label="Your name" value={s.me ?? ''} onSave={(me) => update({ me })} />
+              <TextSetting label="Your company" value={s.company ?? ''} onSave={(company) => update({ company })} />
+            </div>
+            <p className="text-xs text-slate-500">Said at the start of every call, with the fact that it is a sales call and that they can ask you not to call again.</p>
+            <ChipsField value={s.chips} onSave={(chips) => update({ chips })} />
+            <label className="flex items-start gap-2 text-sm">
+              <input type="checkbox" checked={s.autoCopy} onChange={(e) => update({ autoCopy: e.target.checked })} className="mt-0.5 h-4 w-4" />
+              <span>
+                On a computer, copy the next number after each call
+                <span className="block text-xs text-slate-500">Ready to paste into your phone app or softphone.</span>
+              </span>
+            </label>
           </Card>
+        </section>
+
+        <section>
+          <h2 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-slate-500">Scripts</h2>
+          <Card className="divide-y divide-slate-100 dark:divide-slate-800">
+            {SCRIPT_KEYS.map((k) => (
+              <ScriptSetting key={k} k={k} value={s.scripts?.[k] ?? ''} onSave={(v) => update({ scripts: { ...s.scripts, [k]: v || undefined } })} />
+            ))}
+            <div className="p-4">
+              <ScriptField value={s.opener ?? ''} onSave={(opener) => update({ opener })} />
+            </div>
+          </Card>
+          <p className="mt-1.5 px-1 text-xs text-slate-500">
+            The call screen picks the opener for where the clinic is: first call, next call of the round, a promised call-back, or after the Loom. Words in braces are filled in: {'{me}'}, {'{company}'}, {'{person}'}, {'{last}'}, {'{day1}'}, {'{day2}'}, {'{loom}'}.
+          </p>
         </section>
 
         <SyncSection />
@@ -213,11 +252,71 @@ export default function Settings() {
   )
 }
 
+function TextSetting({ label, value, onSave }: { label: string; value: string; onSave: (s: string) => void }) {
+  const [v, setV] = useState(value)
+  useEffect(() => setV(value), [value])
+  return (
+    <Field label={label}>
+      <input value={v} onChange={(e) => setV(e.target.value)} onBlur={() => v.trim() !== value && onSave(v.trim())} className={inputCls} />
+    </Field>
+  )
+}
+
+/** One script, in Spanish. Empty means the built-in text. */
+function ScriptSetting({ k, value, onSave }: { k: ScriptKey; value: string; onSave: (s: string) => void }) {
+  const base = DEFAULT_SCRIPTS[k]
+  const shown = value.trim() || base
+  const [v, setV] = useState(shown)
+  useEffect(() => setV(shown), [shown])
+  const commit = () => {
+    const t = v.trim()
+    if (t === shown) return
+    onSave(t === base || !t ? '' : t)
+  }
+  return (
+    <details className="group">
+      <summary className="flex cursor-pointer items-center justify-between gap-2 px-4 py-3 text-[15px]">
+        <span>{SCRIPT_NAME[k]}</span>
+        {value.trim() && value.trim() !== base && <span className="text-xs text-slate-500">Edited</span>}
+      </summary>
+      <div className="space-y-2 px-4 pb-4">
+        <textarea aria-label={SCRIPT_NAME[k]} lang="es" value={v} onChange={(e) => setV(e.target.value)} onBlur={commit} rows={5} className={cx(inputCls, 'resize-y')} />
+        {value.trim() && value.trim() !== base && (
+          <button onClick={() => onSave('')} className="text-xs font-medium text-slate-500 underline underline-offset-2">
+            Back to the original
+          </button>
+        )}
+      </div>
+    </details>
+  )
+}
+
+/** Quick notes, one per line. */
+function ChipsField({ value, onSave }: { value: string[]; onSave: (s: string[]) => void }) {
+  const text = value.join('\n')
+  const [v, setV] = useState(text)
+  useEffect(() => setV(text), [text])
+  return (
+    <Field label="Quick notes" hint="One per line. A tap adds it to the call note.">
+      <textarea
+        value={v}
+        onChange={(e) => setV(e.target.value)}
+        onBlur={() => {
+          const list = [...new Set(v.split('\n').map((x) => x.trim()).filter(Boolean))]
+          if (list.join('\n') !== text) onSave(list)
+        }}
+        rows={5}
+        className={cx(inputCls, 'resize-y')}
+      />
+    </Field>
+  )
+}
+
 function ScriptField({ value, onSave }: { value: string; onSave: (s: string) => void }) {
   const [v, setV] = useState(value)
   useEffect(() => setV(value), [value])
   return (
-    <Field label="Shown during calls when the list has no script of its own">
+    <Field label="Your extra script" hint="Shown folded on the call screen. A list's own script shows there too.">
       <textarea value={v} onChange={(e) => setV(e.target.value)} onBlur={() => v !== value && onSave(v)} rows={6} className={cx(inputCls, 'resize-y')} />
     </Field>
   )
@@ -321,6 +420,7 @@ async function exportCsv() {
       Company: c.company,
       Person: c.person ?? '',
       Phone: c.phone,
+      Email: c.email ?? '',
       Website: c.website ?? '',
       Area: c.area ?? '',
       Stage: STAGE_LABEL[c.stage],
@@ -328,6 +428,8 @@ async function exportCsv() {
       'Last call': c.lastCallAt ?? '',
       'Follow-up': c.followUpAt ?? '',
       Notes: c.notes ?? '',
+      'Opening detail': c.hook ?? '',
+      'Test agreed': c.consent ? `${c.consent.at} · ${c.consent.who} · ${c.consent.channel} ${c.consent.to}` : '',
       Lists: c.listIds.map((l) => names.get(l) ?? '').join('; '),
     }))
   // Leading = + - @ would run as formulas in Excel; prefix them.
@@ -352,5 +454,58 @@ async function restoreBackup(text: string) {
     for (let i = 0; i < rows.length; i += 2000) await save(k, rows.slice(i, i + 2000))
     n += rows.length
   }
+  await upgradeLocal()
   return n
+}
+
+/** Days off: Spain's national holidays come preset; regional and local ones can be added. */
+function Holidays({ value, days, onChange }: { value: string[]; days: number[]; onChange: (v: string[]) => void }) {
+  const [day, setDay] = useState('')
+  const [all, setAll] = useState(false)
+  const today = dayKey()
+  const inAYear = dayKey(addDays(new Date(), 365))
+  const sorted = value.filter((d) => d >= today).sort()
+  // Only the next 12 months on your calling days matter now; the rest stay stored.
+  const upcoming = all ? sorted : sorted.filter((d) => d < inAYear && days.includes(weekday(fromKey(d, '12:00'))))
+  const add = () => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return
+    onChange([...new Set([...value, day])].sort())
+    setDay('')
+  }
+  return (
+    <section>
+      <h2 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-slate-500">Days off</h2>
+      <Card className="p-4">
+        <p className="text-sm text-slate-600 dark:text-slate-300">No calls are planned on these days. Spain's national holidays are in; add your region's and your own.</p>
+        <ul className="mt-3 flex flex-wrap gap-1.5" aria-label="Upcoming days off">
+          {upcoming.map((d) => (
+            <li key={d} className="inline-flex items-center gap-1 rounded-lg bg-slate-100 py-1 pl-2.5 pr-1 text-sm dark:bg-slate-800">
+              {fmtDate(fromKey(d, '12:00'), { weekday: 'short', day: 'numeric', month: 'short', year: all ? 'numeric' : undefined })}
+              <button
+                aria-label={`Remove ${fmtDay(d)}`}
+                onClick={() => onChange(value.filter((x) => x !== d))}
+                className="rounded-md p-1 text-slate-500 hover:bg-slate-200 dark:hover:bg-slate-700"
+              >
+                <X size={14} aria-hidden />
+              </button>
+            </li>
+          ))}
+          {!upcoming.length && <li className="text-sm text-slate-500">None coming up.</li>}
+        </ul>
+        {sorted.length > upcoming.length && (
+          <button onClick={() => setAll(true)} className="mt-2 text-left text-sm font-medium text-slate-600 underline-offset-2 hover:underline dark:text-slate-400">
+            Show all {sorted.length}, including weekends and later years
+          </button>
+        )}
+        <div className="mt-3 flex items-end gap-2">
+          <Field label="Add a day off">
+            <input type="date" value={day} min={today} onChange={(e) => setDay(e.target.value)} className={inputCls} />
+          </Field>
+          <Button variant="secondary" disabled={!day} onClick={add} className="mb-px">
+            Add
+          </Button>
+        </div>
+      </Card>
+    </section>
+  )
 }

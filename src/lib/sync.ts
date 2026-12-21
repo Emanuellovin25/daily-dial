@@ -1,5 +1,6 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import { db, onLocalChange } from '../db'
+import { upgradeRows } from './migrate'
 import type { Kind } from '../types'
 
 /**
@@ -88,7 +89,7 @@ async function pull() {
       }
     }
     // Remote rows are written straight to the tables, not through save(), so they are not pushed back.
-    for (const [kind, rows] of byKind) await db.table(kind).bulkPut(rows)
+    for (const [kind, rows] of byKind) await db.table(kind).bulkPut(await upgradeRows(kind, rows))
     cursor = Number(data[data.length - 1].seq)
     await db.meta.put({ key: 'pullSeq', value: cursor })
     if (data.length < PAGE) break

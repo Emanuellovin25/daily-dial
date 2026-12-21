@@ -6,8 +6,11 @@ import App from './App'
 import { ToastProvider } from './components/ui'
 import { startSync } from './lib/sync'
 import { db } from './db'
+import { ready } from './lib/migrate'
 
 registerSW({ immediate: true })
+// Upgrade data saved by older versions before anything reads it.
+ready()
 startSync()
 // Ask the browser not to evict our data under storage pressure.
 navigator.storage?.persist?.()

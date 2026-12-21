@@ -1,0 +1,95 @@
+import type { Contact, ScriptKey, Settings } from '../types'
+import { parts, weekday } from './dates'
+import { calOf, nextCallDay } from './calendar'
+import { inRound, nextCallNo } from './queue'
+
+/** What each script is for, in the order Settings shows them. */
+export const SCRIPT_NAME: Record<ScriptKey, string> = {
+  first: 'First call, at reception',
+  boss: 'To the decision maker',
+  again: 'Next call of the round',
+  promised: 'Promised call-back',
+  afterLoom: 'After the Loom',
+  email: 'If they say "mándeme un correo"',
+  test: 'Test message, on WhatsApp',
+}
+
+/**
+ * The call scripts, in Spanish. Placeholders: {me}, {company}, {person}, {last} (day of the last call),
+ * {day1} and {day2} (the next two calling days), {loom} (day the Loom went out).
+ * Every opener says who is calling, that it is a sales call, and that they can ask not to be called again.
+ */
+export const DEFAULT_SCRIPTS: Record<ScriptKey, string> = {
+  first:
+    'Hola, soy {me}, de {company}. Es una llamada comercial; si prefieren que no les llame más, dígamelo. ¿Quién se encarga de los presupuestos que los pacientes no aceptan? ¿Cuándo le puedo encontrar?',
+  boss: 'Cuando un paciente se lleva un presupuesto de implantes y no contesta, ¿quién le vuelve a llamar? … Nosotros automatizamos ese seguimiento. ¿Se lo enseño en 15 minutos, el {day1} a las 10 o el {day2} a las 16?',
+  again:
+    'Hola, soy {me}, de {company}. Es una llamada comercial; si prefieren que no les llame más, dígamelo. Les llamé el {last} y no pude hablar con {person}. ¿Está ahora?',
+  promised:
+    'Hola, soy {me}, de {company}. Le llamé el {last} por un tema comercial y quedamos en hablar hoy. ¿Le viene bien ahora? Si prefiere que no le llame más, dígamelo.',
+  afterLoom:
+    'Hola, soy {me}, de {company}. El {loom} le envié el vídeo con la prueba que hicimos como paciente. ¿Ha podido verlo? ¿Lo vemos juntos 15 minutos, el {day1} a las 10 o el {day2} a las 16? Si prefiere que no le llame más, dígamelo.',
+  email:
+    'Claro. Mejor que un folleto: les escribo como un paciente y le mando un vídeo con lo que pasa. ¿Le parece bien, y le llamo después para comentarlo?',
+  test: 'Hola, buenas tardes. Quería saber el precio de un implante y si se puede pagar a plazos. Gracias.',
+}
+
+export const SCRIPT_KEYS = Object.keys(SCRIPT_NAME) as ScriptKey[]
+
+const ES_DAYS = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado']
+/** "martes 22" */
+export const esDate = (d: Date | string) => `${ES_DAYS[weekday(new Date(d))]} ${parts(d).d}`
+
+/** Spanish placeholder names from the first version of the scripts still work. */
+const ALIAS: Record<string, string> = { yo: 'me', empresa: 'company', persona: 'person', ultimo: 'last', dia1: 'day1', dia2: 'day2' }
+
+export function fillScript(text: string, c: Contact, s: Settings, now = new Date()): string {
+  const cal = calOf(s)
+  const d1 = nextCallDay(now, cal, true)
+  const d2 = nextCallDay(d1, cal, true)
+  const vals: Record<string, string> = {
+    me: s.me?.trim() || '(your name)',
+    company: s.company?.trim() || '(your company)',
+    person: c.person || 'la persona que lleva los presupuestos',
+    last: c.lastCallAt ? esDate(c.lastCallAt) : 'otro día',
+    loom: c.loomAt ? esDate(c.loomAt) : 'otro día',
+    day1: ES_DAYS[weekday(d1)],
+    day2: ES_DAYS[weekday(d2)],
+  }
+  return text.replace(/\{(\w+)\}/g, (m, k: string) => vals[ALIAS[k] ?? k] ?? m)
+}
+
+/** The opener for where this contact is now. */
+export function openerFor(c: Contact, followUp: boolean): ScriptKey {
+  // The calls after the Loom. A clinic back from a pause starts again with the first opener.
+  if (c.stage === 'loom' || (c.stage === 'test' && c.loomAt)) return 'afterLoom'
+  if (followUp) return 'promised'
+  if (inRound(c) && nextCallNo(c) > 1) return 'again'
+  return 'first'
+}
+
+export const scriptText = (k: ScriptKey, s: Settings) => s.scripts?.[k]?.trim() || DEFAULT_SCRIPTS[k]
+
+/** Quick notes offered under the note box. */
+export const DEFAULT_CHIPS = [
+  'Doctor decides',
+  'Manager decides',
+  'Better in the morning',
+  'Better after 16:00',
+  'Already has an agency',
+  'Wants an email',
+  "Won't say who decides",
+  'Voicemail',
+]
+
+/** Adds a quick note to the note, or takes it out if it is already there. */
+export function toggleChip(note: string, chip: string): string {
+  const items = note
+    .split(/;\s*/)
+    .map((x) => x.trim())
+    .filter(Boolean)
+  const i = items.indexOf(chip)
+  if (i >= 0) items.splice(i, 1)
+  else items.push(chip)
+  return items.join('; ')
+}

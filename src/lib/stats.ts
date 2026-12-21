@@ -1,5 +1,6 @@
-import { CONNECTED, type Call, type SessionSlot } from '../types'
+import { CONNECTED, type Call } from '../types'
 import { addDays, dayKey } from './dates'
+import { isCallDay, type Cal } from './calendar'
 
 export interface Totals {
   calls: number
@@ -58,20 +59,14 @@ export function perList(calls: Call[], listsOf: (contactId: string) => string[])
 
 export const rate = (a: number, b: number) => (b ? Math.round((a / b) * 100) : 0)
 
-/** A working day is one with a session slot; with no slots, Monday–Friday. */
-export function isWorkDay(d: Date, slots: SessionSlot[]) {
-  if (slots.some((s) => s.days.length)) return slots.some((s) => s.days.includes(d.getDay()))
-  return d.getDay() !== 0 && d.getDay() !== 6
-}
-
-/** Consecutive working days the target was hit. Today counts once it is hit; an unfinished today does not break it. */
-export function streak(calls: Call[], target: number, slots: SessionSlot[], now = new Date()): number {
+/** Consecutive calling days the target was hit. Today counts once it is hit; an unfinished today does not break it. */
+export function streak(calls: Call[], target: number, cal: Cal, now = new Date()): number {
   const counts = new Map<string, number>()
   for (const c of calls) if (!c.deleted) counts.set(dayKey(c.at), (counts.get(dayKey(c.at)) ?? 0) + 1)
   let n = 0
   for (let i = 0; i < 400; i++) {
     const d = addDays(now, -i)
-    if (!isWorkDay(d, slots)) continue
+    if (!isCallDay(d, cal)) continue
     const hit = (counts.get(dayKey(d)) ?? 0) >= target
     if (hit) n++
     else if (i === 0) continue
