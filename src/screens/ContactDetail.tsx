@@ -2,16 +2,18 @@ import { useEffect, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { CalendarPlus, ExternalLink, MapPin, Phone, Trash2 } from 'lucide-react'
 import { db, saveOne } from '../db'
-import { eraseContact, logCall, undoCall } from '../lib/actions'
-import { fmtWhen, toLocalInput } from '../lib/dates'
+import { eraseContact, logCall, undoCall, type CallDetails } from '../lib/actions'
+import { fmtWhen, fromLocalInput, toLocalInput } from '../lib/dates'
+import { calOf, halfStart } from '../lib/calendar'
 import { todayHours } from '../lib/hours'
 import { download, eventIcs } from '../lib/ics'
 import { formatPhone } from '../lib/phone'
 import { OUTCOME_LABEL, STAGE_LABEL, type Contact, type Outcome, type Stage } from '../types'
 import { Badge, Button, Card, Field, PageHeader, Sheet, cx, inputCls, useNow, useSettings, useToast } from '../components/ui'
-import { ContactFacts, OutcomePanel, STAGE_TONE, presetDates } from '../components/contact'
+import { ContactFacts, OutcomePanel, PatientTest, STAGE_TONE, presetDates } from '../components/contact'
+import { nextCallNo } from '../lib/queue'
 
-const STAGES: Stage[] = ['new', 'attempted', 'talked', 'interested', 'demo', 'won', 'lost', 'dnc', 'invalid']
+const STAGES: Stage[] = ['new', 'attempted', 'paused', 'talked', 'interested', 'test', 'demo', 'won', 'lost', 'dnc', 'invalid']
 
 export default function ContactDetail({ id }: { id: string }) {
   const now = useNow()
@@ -22,12 +24,16 @@ export default function ContactDetail({ id }: { id: string }) {
   const lists = useLiveQuery(() => db.lists.toArray(), [])
   const [note, setNote] = useState('')
   const [notes, setNotes] = useState('')
+  const [hook, setHook] = useState('')
+  const [email, setEmail] = useState('')
   const [editFollow, setEditFollow] = useState(false)
   const [when, setWhen] = useState('')
   const [followNote, setFollowNote] = useState('')
   const [confirmErase, setConfirmErase] = useState(false)
 
   useEffect(() => setNotes(c?.notes ?? ''), [c?.id, c?.notes])
+  useEffect(() => setHook(c?.hook ?? ''), [c?.id, c?.hook])
+  useEffect(() => setEmail(c?.email ?? ''), [c?.id, c?.email])
 
   if (c === undefined) return <PageHeader title="" back />
   if (!c || c.deleted)
@@ -39,9 +45,10 @@ export default function ContactDetail({ id }: { id: string }) {
     )
 
   const update = (patch: Partial<Contact>) => saveOne('contacts', { ...c, ...patch })
-  const defaultTime = settings.slots[0]?.start ?? '10:00'
+  const defaultTime = halfStart(settings, 'am')
+  const cal = calOf(settings)
 
-  const save = async (o: Outcome, opts: { followUpAt?: string; note?: string }) => {
+  const save = async (o: Outcome, opts: CallDetails) => {
     const undo = await logCall(c, o, opts)
     setNote('')
     toast(`Logged: ${OUTCOME_LABEL[o]}`, { label: 'Undo', run: () => undoCall(undo) })
@@ -95,7 +102,13 @@ export default function ContactDetail({ id }: { id: string }) {
             <div className="min-w-0">
               <div className="text-sm font-medium">Follow-up</div>
               <div className="text-sm text-slate-500">
-                {c.followUpAt ? fmtWhen(c.followUpAt, now) : c.retryAt ? `Retry ${fmtWhen(c.retryAt, now)}` : 'None'}
+                {c.followUpAt
+                  ? fmtWhen(c.followUpAt, now)
+                  : c.retryAt
+                    ? c.stage === 'paused'
+                      ? `Paused until ${fmtWhen(c.retryAt, now)}, then a new round`
+                      : `Call ${nextCallNo(c)} of ${settings.maxAttempts}: ${fmtWhen(c.retryAt, now)}`
+                    : 'None'}
               </div>
               {c.followUpNote && <div className="mt-1 text-sm">{c.followUpNote}</div>}
             </div>
@@ -109,7 +122,7 @@ export default function ContactDetail({ id }: { id: string }) {
                 size="sm"
                 variant="secondary"
                 onClick={() => {
-                  setWhen(toLocalInput(c.followUpAt ? new Date(c.followUpAt) : presetDates(new Date(), defaultTime)[1].at))
+                  setWhen(toLocalInput(c.followUpAt ? new Date(c.followUpAt) : presetDates(new Date(), defaultTime, cal)[1].at))
                   setFollowNote(c.followUpNote ?? '')
                   setEditFollow(true)
                 }}
@@ -147,12 +160,37 @@ export default function ContactDetail({ id }: { id: string }) {
           )}
         </Card>
 
-        <section>
-          <h2 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-slate-500">Log a call</h2>
-          <OutcomePanel onSave={save} defaultTime={defaultTime} note={note} setNote={setNote} />
+        {(c.stage === 'test' || c.consent) && (
+          <Card className="p-4">
+            <PatientTest c={c} settings={settings} now={now} />
+          </Card>
+        )}
+
+        <section className="px-1">
+          <OutcomePanel contact={c} settings={settings} onSave={save} note={note} setNote={setNote} heading="Log a call" />
         </section>
 
-        <Card className="p-4">
+        <Card className="space-y-3 p-4">
+          <Field label="Opening detail" hint="A real detail from their website or ads, in Spanish. Said before the question to the person who decides.">
+            <textarea
+              value={hook}
+              onChange={(e) => setHook(e.target.value)}
+              onBlur={() => hook.trim() !== (c.hook ?? '') && update({ hook: hook.trim() || undefined })}
+              rows={2}
+              lang="es"
+              placeholder="He visto que hacen implantes con financiación a 24 meses."
+              className={cx(inputCls, 'resize-y')}
+            />
+          </Field>
+          <Field label="Email">
+            <input
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              onBlur={() => email.trim() !== (c.email ?? '') && update({ email: email.trim() || undefined })}
+              className={inputCls}
+            />
+          </Field>
           <Field label="Notes">
             <textarea
               value={notes}
@@ -173,7 +211,11 @@ export default function ContactDetail({ id }: { id: string }) {
               .map((x) => (
                 <div key={x.id} className="px-4 py-3 text-sm">
                   <div className="flex justify-between gap-2">
-                    <span className="font-medium">{OUTCOME_LABEL[x.outcome]}</span>
+                    <span className="font-medium">
+                      {OUTCOME_LABEL[x.outcome]}
+                      {x.reason && ` · ${x.reason}`}
+                      {x.dm && <span className="font-normal text-slate-500"> · with the person who decides</span>}
+                    </span>
                     <span className="text-slate-500">{fmtWhen(x.at, now)}</span>
                   </div>
                   {x.note && <p className="mt-1 text-slate-600 dark:text-slate-300">{x.note}</p>}
@@ -210,7 +252,7 @@ export default function ContactDetail({ id }: { id: string }) {
 
       <Sheet open={editFollow} onClose={() => setEditFollow(false)} title="Follow-up">
         <div className="grid grid-cols-3 gap-2">
-          {presetDates(new Date(), defaultTime).map((p) => (
+          {presetDates(new Date(), defaultTime, cal).map((p) => (
             <button
               key={p.label}
               onClick={() => setWhen(toLocalInput(p.at))}
@@ -230,7 +272,9 @@ export default function ContactDetail({ id }: { id: string }) {
           <Button
             className="w-full"
             onClick={async () => {
-              await update({ followUpAt: new Date(when).toISOString(), followUpNote: followNote || undefined, retryAt: undefined })
+              const at = fromLocalInput(when)
+              if (Number.isNaN(at.getTime())) return
+              await update({ followUpAt: at.toISOString(), followUpNote: followNote || undefined, retryAt: undefined })
               setEditFollow(false)
             }}
           >

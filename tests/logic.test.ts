@@ -4,6 +4,8 @@ import { openStatus, parseHours } from '../src/lib/hours'
 import { guessMapping, mapRows, safeUrl } from '../src/lib/importer'
 import { applyOutcome, orderNew, selectPlan, sessionOrder } from '../src/lib/queue'
 import { perList, streak, summarize } from '../src/lib/stats'
+import { calOf } from '../src/lib/calendar'
+import { zoned } from '../src/lib/dates'
 import { DEFAULT_SETTINGS } from '../src/db'
 import type { Call, Contact } from '../src/types'
 
@@ -46,7 +48,7 @@ describe('hours', () => {
     expect(w.get(0)).toEqual([[0, 1440]])
   })
   it('says open or closed', () => {
-    const tue = (h: number, m = 0) => new Date(2026, 11, 15, h, m) // 15 Dec 2026 is a Tuesday
+    const tue = (h: number, m = 0) => zoned(2026, 12, 15, h, m) // 15 Dec 2026 is a Tuesday, Spain's time
     expect(openStatus(raw, tue(11)).state).toBe('open')
     expect(openStatus(raw, tue(14)).label).toBe('Closed · opens 16:00')
     expect(openStatus(raw, tue(21)).label).toBe('Closed for today')
@@ -81,18 +83,20 @@ describe('import mapping', () => {
 })
 
 describe('queue', () => {
-  const s = { ...DEFAULT_SETTINGS, dailyTarget: 10 }
-  it('follow-ups count against the target; retries capped at half', () => {
-    const retries = Array.from({ length: 10 }, () => contact({ stage: 'attempted' }))
+  const s = { ...DEFAULT_SETTINGS }
+  const plan = (o: Partial<Parameters<typeof selectPlan>[0]>) =>
+    selectPlan({ followUpsDue: 0, retries: [], fresh: [], limits: { total: 10, fresh: 10 }, order: 'file', listFilter: null, date: new Date(), ...o })
+  it('follow-ups and tries come first; new contacts fill the rest up to their limit', () => {
+    const retries = Array.from({ length: 3 }, () => contact({ stage: 'attempted' }))
     const fresh = Array.from({ length: 20 }, (_, i) => contact({ rank: i }))
-    const ids = selectPlan({ followUpsDue: 4, retries, fresh, settings: s, listFilter: null, date: new Date() })
-    expect(ids.length).toBe(6)
-    expect(ids.filter((id) => retries.some((r) => r.id === id)).length).toBe(3)
+    const r = plan({ followUpsDue: 4, retries, fresh, limits: { total: 10, fresh: 2 } })
+    expect(r.ids.length).toBe(5)
+    expect(r.ids.slice(0, 3)).toEqual(retries.map((c) => c.id))
+    expect(r.over).toBe(0)
   })
   it('respects the list filter', () => {
     const fresh = [contact({ listIds: ['A'] }), contact({ listIds: ['B'] })]
-    const ids = selectPlan({ followUpsDue: 0, retries: [], fresh, settings: s, listFilter: ['B'], date: new Date() })
-    expect(ids).toEqual([fresh[1].id])
+    expect(plan({ fresh, listFilter: ['B'] }).ids).toEqual([fresh[1].id])
   })
   it('best order puts A1 and more reviews first', () => {
     const a = contact({ tier: 'B1', reviews: 500 })
@@ -104,22 +108,20 @@ describe('queue', () => {
     const list = Array.from({ length: 30 }, (_, i) => contact({ rank: i }))
     expect(orderNew(list, 'random', '2026-12-18').map((x) => x.id)).toEqual(orderNew(list, 'random', '2026-12-18').map((x) => x.id))
   })
-  it('no answer schedules a retry, then closes after max tries', () => {
-    const now = new Date(2026, 11, 18, 10) // Friday
+  it('no answer schedules the next call of the round on a calling day', () => {
+    const now = zoned(2026, 12, 18, 10) // Friday morning
     const c1 = applyOutcome(contact(), 'no_answer', s, { now })
-    expect(c1.stage).toBe('attempted')
-    expect(new Date(c1.retryAt!).getDay()).toBe(2) // 2 working days after Friday = Tuesday
-    expect(new Date(c1.retryAt!).getHours()).toBe(16) // morning miss → afternoon retry
-    const c4 = applyOutcome(contact({ stage: 'attempted', attempts: 3 }), 'no_answer', s, { now })
-    expect(c4.stage).toBe('lost')
+    expect([c1.stage, c1.step]).toEqual(['attempted', 1])
+    // Monday is not a calling day, so call 2 is Tuesday, in the afternoon.
+    expect(c1.retryAt).toBe(zoned(2026, 12, 22, 16, 30).toISOString())
   })
   it('a warm lead who does not answer stays a follow-up', () => {
-    const c = applyOutcome(contact({ stage: 'interested', followUpAt: 'x', attempts: 2 }), 'no_answer', s)
+    const c = applyOutcome(contact({ stage: 'interested', followUpAt: 'x', attempts: 2 }), 'no_answer', s, { now: zoned(2026, 12, 22, 11) })
     expect(c.stage).toBe('interested')
-    expect(c.followUpAt).toBeTruthy()
+    expect(c.followUpAt).toBe(zoned(2026, 12, 23, 16, 30).toISOString())
   })
   it('call back sets a follow-up and the note', () => {
-    const at = new Date(2026, 11, 21, 12).toISOString()
+    const at = zoned(2026, 12, 22, 12).toISOString()
     const c = applyOutcome(contact(), 'callback', s, { followUpAt: at, note: 'Ask for Marta' })
     expect(c.stage).toBe('talked')
     expect(c.followUpAt).toBe(at)
@@ -130,10 +132,10 @@ describe('queue', () => {
     expect([c.stage, c.followUpAt, c.retryAt]).toEqual(['dnc', undefined, undefined])
   })
   it('session puts closed places and later follow-ups last', () => {
-    const now = new Date(2026, 11, 15, 14, 30) // Tuesday, lunch
+    const now = zoned(2026, 12, 15, 14, 30) // Tuesday, lunch
     const closed = contact({ hours: 'Tuesday: 10:00 AM – 1:30 PM, 4:00 – 8:00 PM' })
     const open = contact({ hours: 'Tuesday: 9:00 AM – 8:00 PM' })
-    const later = contact({ followUpAt: new Date(2026, 11, 15, 18).toISOString() })
+    const later = contact({ followUpAt: zoned(2026, 12, 15, 18).toISOString() })
     const order = sessionOrder(
       [
         { contact: later, kind: 'followup' },
@@ -148,11 +150,11 @@ describe('queue', () => {
 
 describe('streak', () => {
   const call = (d: Date): Call => ({ id: Math.random().toString(), updatedAt: '', contactId: 'c', at: d.toISOString(), outcome: 'no_answer' })
-  const slots = DEFAULT_SETTINGS.slots
-  it('counts working days, skips weekends, unfinished today does not break it', () => {
-    const now = new Date(2026, 11, 21, 9) // Monday morning, nothing yet
-    const calls = [new Date(2026, 11, 18, 10), new Date(2026, 11, 18, 11), new Date(2026, 11, 17, 10), new Date(2026, 11, 17, 11)].map(call)
-    expect(streak(calls, 2, slots, now)).toBe(2)
+  const cal = calOf(DEFAULT_SETTINGS)
+  it('counts calling days, skips the others, unfinished today does not break it', () => {
+    const now = zoned(2026, 12, 22, 9) // Tuesday morning, nothing yet
+    const calls = [zoned(2026, 12, 18, 10), zoned(2026, 12, 18, 11), zoned(2026, 12, 17, 10), zoned(2026, 12, 17, 11)].map(call)
+    expect(streak(calls, 2, cal, now)).toBe(2)
   })
 })
 

@@ -1,11 +1,28 @@
 import { db, getSettings, save, saveOne } from '../db'
-import type { Call, CallList, Contact, Outcome, Plan } from '../types'
-import { dayKey, iso, uid } from './dates'
+import type { Call, CallList, Consent, Contact, Outcome, Plan } from '../types'
+import { dayKey, iso, startOfDay, uid } from './dates'
+import { calOf, isCallDay } from './calendar'
 import type { ParsedRow } from './importer'
-import { applyOutcome, calledToday, dueFollowUps, dueRetries, inLists, isOpen, selectPlan, type QueueItem } from './queue'
+import { ready } from './migrate'
+import {
+  applyOutcome,
+  calledToday,
+  dueBack,
+  dueFollowUps,
+  dueRetries,
+  inLists,
+  inRound,
+  isOpen,
+  limitsFor,
+  nextCallNo,
+  selectPlan,
+  type Limits,
+  type QueueItem,
+} from './queue'
 
 /** Contacts worth looking at for today's queue (indexed queries, not the whole table). */
 async function activeCandidates(): Promise<Contact[]> {
+  await ready()
   const [withFollowUp, withRetry] = await Promise.all([
     db.contacts.where('followUpAt').above('').toArray(),
     db.contacts.where('retryAt').above('').toArray(),
@@ -20,29 +37,50 @@ export async function activeListIds(): Promise<string[]> {
   return lists.filter((l) => !l.deleted && l.active).map((l) => l.id)
 }
 
-/** Creates today's plan once; later calls return the stored one. */
-export async function ensurePlan(now = new Date(), force?: { listFilter: string[] | null }): Promise<Plan> {
+/** What a rebuild can change. A null limit goes back to the settings. */
+export type PlanChange = Partial<{ listFilter: string[] | null; total: number | null; fresh: number | null; anyway: boolean }>
+
+/** Calls made today, and how many of them were the first call of a round. */
+async function todayCallCounts(now: Date) {
+  const calls = (await db.calls.where('at').aboveOrEqual(startOfDay(now).toISOString()).toArray()).filter((c) => !c.deleted)
+  return { all: calls.length, first: calls.filter((c) => c.step === 1).length }
+}
+
+/** Creates today's plan once; later calls return the stored one. Pass a change to rebuild it. */
+export async function ensurePlan(now = new Date(), change?: PlanChange): Promise<Plan> {
   const id = dayKey(now)
   const existing = await db.plans.get(id)
-  if (existing && !existing.deleted && !force) return existing
+  // Plans made by an older version have no `over` count: rebuild those once with today's rules.
+  if (existing && !existing.deleted && !change && existing.over !== undefined) return existing
   const settings = await getSettings()
-  const listFilter = force ? force.listFilter : await activeListIds()
-  const candidates = await activeCandidates()
-  const followUps = dueFollowUps(candidates, now)
-  const retries = dueRetries(candidates, settings, now)
-  const fresh = await db.contacts.where('stage').equals('new').toArray()
+  const base = existing && !existing.deleted ? existing : undefined
+  const listFilter = change && 'listFilter' in change ? change.listFilter! : (base?.listFilter ?? (await activeListIds()))
+  const pick = (k: 'total' | 'fresh') => (change && k in change ? (change[k] ?? undefined) : base?.[k])
+  const total = pick('total')
+  const fresh = pick('fresh')
+  const anyway = change?.anyway ?? base?.anyway
+  const plan: Plan = { id, updatedAt: iso(), contactIds: [], listFilter, total, fresh, anyway, over: 0 }
   // When rebuilding, keep the people already called today in the plan so progress is not lost.
-  const keep = existing && force ? await calledTodayIds(existing.contactIds, now) : []
-  const picked = selectPlan({
-    followUpsDue: followUps.filter((c) => !calledToday(c, now)).length,
-    retries,
-    fresh: fresh.filter((c) => !keep.includes(c.id)),
-    settings,
-    listFilter,
-    date: now,
-    alreadyCalled: keep.length,
-  })
-  const plan: Plan = { id, updatedAt: iso(), contactIds: [...keep, ...picked], listFilter }
+  const keep = base ? await calledTodayIds(base.contactIds, now) : []
+  if (anyway || isCallDay(now, calOf(settings))) {
+    const candidates = await activeCandidates()
+    const counts = await todayCallCounts(now)
+    const newOnes = await db.contacts.where('stage').equals('new').toArray()
+    const picked = selectPlan({
+      followUpsDue: dueFollowUps(candidates, now).filter((c) => !calledToday(c, now)).length,
+      retries: dueRetries(candidates, now),
+      back: dueBack(candidates, now),
+      fresh: newOnes.filter((c) => !keep.includes(c.id)),
+      limits: limitsFor(settings, plan),
+      order: settings.newOrder,
+      listFilter,
+      date: now,
+      calledToday: counts.all,
+      freshCalledToday: counts.first,
+    })
+    plan.contactIds = [...keep, ...picked.ids]
+    plan.over = picked.over
+  } else plan.contactIds = keep
   await saveOne('plans', plan)
   return plan
 }
@@ -52,7 +90,8 @@ async function calledTodayIds(ids: string[], now: Date) {
   return rows.filter((c): c is Contact => !!c && calledToday(c, now)).map((c) => c.id)
 }
 
-export async function addMoreToPlan(n: number, now = new Date()) {
+/** Adds n more new contacts to today, beyond the limits. Returns how many were added. */
+export async function addMoreToPlan(n: number, now = new Date()): Promise<number> {
   const plan = await ensurePlan(now)
   const settings = await getSettings()
   const fresh = await db.contacts.where('stage').equals('new').toArray()
@@ -61,18 +100,23 @@ export async function addMoreToPlan(n: number, now = new Date()) {
     followUpsDue: 0,
     retries: [],
     fresh: fresh.filter((c) => !taken.has(c.id) && inLists(c, plan.listFilter)),
-    settings: { ...settings, dailyTarget: n },
+    limits: { total: n, fresh: n },
+    order: settings.newOrder,
     listFilter: plan.listFilter,
     date: new Date(now.getTime() + plan.contactIds.length), // different seed so "random" gives new people
   })
-  await saveOne('plans', { ...plan, contactIds: [...plan.contactIds, ...picked] })
+  await saveOne('plans', { ...plan, contactIds: [...plan.contactIds, ...picked.ids] })
+  return picked.ids.length
 }
 
 export interface TodayData {
   plan: Plan
+  limits: Limits
   followUps: Contact[]
   queue: QueueItem[]
   done: Contact[]
+  /** Calls made today. */
+  calls: number
 }
 
 /** Read-only, so it can run inside a live query. Returns null until ensurePlan() has run today. */
@@ -87,12 +131,23 @@ export async function loadToday(now = new Date()): Promise<TodayData | null> {
     ...followUps.map((c) => ({ contact: c, kind: 'followup' as const })),
     ...planned
       .filter((c) => !followIds.has(c.id) && !calledToday(c, now) && isOpen(c))
-      .map((c) => ({ contact: c, kind: c.stage === 'new' ? ('new' as const) : ('retry' as const) })),
+      .map((c) => ({ contact: c, kind: c.stage === 'new' || c.stage === 'paused' ? ('new' as const) : ('retry' as const) })),
   ]
-  const todayCalls = await db.calls.where('at').aboveOrEqual(new Date(dayKey(now) + 'T00:00:00').toISOString()).toArray()
-  const doneIds = [...new Set(todayCalls.filter((c) => !c.deleted).map((c) => c.contactId))]
+  const todayCalls = (await db.calls.where('at').aboveOrEqual(startOfDay(now).toISOString()).toArray()).filter((c) => !c.deleted)
+  const doneIds = [...new Set(todayCalls.map((c) => c.contactId))]
   const done = (await db.contacts.bulkGet(doneIds)).filter((c): c is Contact => !!c && !c.deleted)
-  return { plan, followUps, queue, done }
+  return { plan, limits: limitsFor(await getSettings(), plan), followUps, queue, done, calls: todayCalls.length }
+}
+
+/** What the call screen collects besides the result. */
+export interface CallDetails {
+  note?: string
+  followUpAt?: string
+  /** Spoke to the person who decides. */
+  dm?: boolean
+  /** Why they said no. */
+  reason?: string
+  consent?: Omit<Consent, 'at'>
 }
 
 export interface Undo {
@@ -103,11 +158,11 @@ export interface Undo {
 export async function logCall(
   contact: Contact,
   outcome: Outcome,
-  opts: { note?: string; followUpAt?: string; sessionId?: string } = {},
+  opts: CallDetails & { sessionId?: string } = {},
 ): Promise<Undo> {
   const settings = await getSettings()
   const now = new Date()
-  const next = applyOutcome(contact, outcome, settings, { now, followUpAt: opts.followUpAt, note: opts.note })
+  const next = applyOutcome(contact, outcome, settings, { now, followUpAt: opts.followUpAt, note: opts.note, consent: opts.consent })
   const call: Call = {
     id: uid(),
     updatedAt: iso(),
@@ -116,6 +171,9 @@ export async function logCall(
     outcome,
     note: opts.note || undefined,
     sessionId: opts.sessionId,
+    step: inRound(contact) ? nextCallNo(contact) : undefined,
+    dm: opts.dm || undefined,
+    reason: opts.reason || undefined,
   }
   await saveOne('contacts', next)
   await saveOne('calls', call)
@@ -150,7 +208,7 @@ export async function importRows(listName: string, source: string, rows: ParsedR
       else merged++
       const c: Contact = { ...prev, listIds: [...new Set([...prev.listIds, list.id])] }
       // Fill gaps only; never overwrite what is already there.
-      for (const k of ['person', 'website', 'area', 'address', 'rating', 'reviews', 'hours', 'tier'] as const) {
+      for (const k of ['person', 'email', 'hook', 'website', 'area', 'address', 'rating', 'reviews', 'hours', 'tier'] as const) {
         if (c[k] === undefined && r[k] !== undefined) (c as unknown as Record<string, unknown>)[k] = r[k]
       }
       c.extras = { ...r.extras, ...prev.extras }
@@ -164,6 +222,8 @@ export async function importRows(listName: string, source: string, rows: ParsedR
       phone: r.phone,
       company: r.company,
       person: r.person,
+      email: r.email,
+      hook: r.hook,
       website: r.website,
       area: r.area,
       address: r.address,
@@ -177,6 +237,7 @@ export async function importRows(listName: string, source: string, rows: ParsedR
       rank: i,
       stage: 'new',
       attempts: 0,
+      step: 0,
       source,
     })
   })
@@ -215,6 +276,7 @@ export function tombstone(c: Contact): Contact {
     rank: 0,
     stage: 'invalid',
     attempts: 0,
+    step: 0,
     createdAt: c.createdAt,
   }
 }

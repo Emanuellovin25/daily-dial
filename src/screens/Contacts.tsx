@@ -7,7 +7,7 @@ import { STAGE_LABEL, type Stage } from '../types'
 import { Card, Empty, PageHeader, cx, inputCls, useNow } from '../components/ui'
 import { ContactRow } from '../components/contact'
 
-const FILTERS: (Stage | 'all' | 'followup')[] = ['all', 'followup', 'interested', 'demo', 'talked', 'attempted', 'new', 'won', 'lost', 'dnc']
+const FILTERS: (Stage | 'all' | 'followup')[] = ['all', 'followup', 'interested', 'test', 'demo', 'talked', 'attempted', 'new', 'paused', 'won', 'lost', 'dnc']
 
 export default function Contacts() {
   const now = useNow(60_000)

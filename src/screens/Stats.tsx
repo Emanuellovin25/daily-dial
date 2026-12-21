@@ -3,6 +3,7 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { Flame } from 'lucide-react'
 import { db } from '../db'
 import { addDays, dayKey, startOfDay } from '../lib/dates'
+import { calOf } from '../lib/calendar'
 import { perDay, perList, rate, streak, summarize, type DayStat, type Totals } from '../lib/stats'
 import { OUTCOME_LABEL, STAGE_LABEL, type Call, type Outcome, type Stage } from '../types'
 import { Card, PageHeader, cx, useNow, useSettings } from '../components/ui'
@@ -54,7 +55,7 @@ export default function Stats() {
   if (!calls) return <PageHeader title="Stats" />
 
   const t = summarize(inPeriod)
-  const days = streak(calls, settings.dailyTarget, settings.slots, now)
+  const days = streak(calls, settings.dailyTarget, calOf(settings), now)
   const byList = listOf ? perList(inPeriod, (id) => listOf.get(id) ?? []) : new Map<string, Totals>()
 
   const byOutcome = new Map<Outcome, number>()
@@ -110,7 +111,7 @@ export default function Stats() {
           </Card>
           <Card className="p-4">
             <div className="text-2xl font-semibold">{(pipeline?.get('demo') ?? 0) + (pipeline?.get('interested') ?? 0)}</div>
-            <div className="text-sm text-slate-500">open leads (demo + interested)</div>
+            <div className="text-sm text-slate-500">open leads (meetings + interested)</div>
           </Card>
         </div>
 
@@ -172,7 +173,7 @@ export default function Stats() {
           <Card className="p-4">
             <h2 className="text-sm font-semibold">Pipeline now</h2>
             <dl className="mt-3 grid grid-cols-2 gap-x-6 gap-y-1.5 text-sm">
-              {(['demo', 'interested', 'talked', 'attempted', 'won', 'lost', 'new', 'dnc'] as Stage[]).map((s) => (
+              {(['demo', 'test', 'interested', 'talked', 'attempted', 'paused', 'won', 'lost', 'new', 'dnc'] as Stage[]).map((s) => (
                 <div key={s} className="flex justify-between">
                   <dt className="text-slate-500">{STAGE_LABEL[s]}</dt>
                   <dd className="font-medium tabular-nums">{(pipeline.get(s) ?? 0).toLocaleString('en-GB')}</dd>

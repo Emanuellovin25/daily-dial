@@ -1,18 +1,33 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { ExternalLink, MapPin, Phone, SkipForward, X } from 'lucide-react'
+import { Check, Copy, ExternalLink, MapPin, Phone, SkipForward, X } from 'lucide-react'
 import { db, saveOne } from '../db'
-import { addMoreToPlan, ensurePlan, loadToday, logCall, undoCall } from '../lib/actions'
+import { addMoreToPlan, ensurePlan, loadToday, logCall, undoCall, type CallDetails, type Undo } from '../lib/actions'
 import { fmtWhen, iso, uid } from '../lib/dates'
 import { todayHours } from '../lib/hours'
 import { nextSession } from '../lib/ics'
 import { formatPhone } from '../lib/phone'
-import { sessionOrder, type QueueKind } from '../lib/queue'
-import { CONNECTED, OUTCOME_LABEL, type Call, type Outcome } from '../types'
+import { inRound, nextCallNo, sessionOrder, type QueueKind } from '../lib/queue'
+import { SCRIPT_NAME, fillScript, openerFor, scriptText } from '../lib/scripts'
+import { CONNECTED, OUTCOME_LABEL, type Call, type Contact, type Outcome } from '../types'
 import { Badge, Button, Card, cx, go, useNow, useSettings, useToast } from '../components/ui'
-import { ContactFacts, OutcomePanel } from '../components/contact'
+import { ContactFacts, MOD, OutcomePanel, finePointer } from '../components/contact'
 
-const KIND_LABEL: Record<QueueKind, string> = { followup: 'Follow-up', retry: 'Second try', new: 'New' }
+const DRAFTS = 'dd-drafts'
+const readDrafts = (): Record<string, string> => {
+  try {
+    return JSON.parse(localStorage.getItem(DRAFTS) ?? '{}') ?? {}
+  } catch {
+    return {}
+  }
+}
+
+/** The badge on the contact: where it is in its round, or which follow-up. */
+function kindLabel(c: Contact, kind: QueueKind, max: number, now: Date) {
+  if (kind === 'followup') return `Follow-up${c.followUpAt ? ` · ${fmtWhen(c.followUpAt, now)}` : ''}`
+  if (c.stage === 'paused') return `Back after a pause · call 1 of ${max}`
+  return `${c.stage === 'new' ? 'New · c' : 'C'}all ${nextCallNo(c)} of ${max}`
+}
 
 export default function Session() {
   const settings = useSettings()
@@ -22,9 +37,16 @@ export default function Session() {
   const startedAt = useRef(new Date())
   const [order, setOrder] = useState<{ id: string; kind: QueueKind }[] | null>(null)
   const [idx, setIdx] = useState(0)
-  const [note, setNote] = useState('')
   const [ended, setEnded] = useState(false)
-  const [showScript, setShowScript] = useState(false)
+  // Notes typed but not saved yet, per contact. They survive skipping, going back and a reload.
+  const [drafts, setDrafts] = useState(readDrafts)
+  const [copied, setCopied] = useState('')
+  const [back, setBack] = useState(false)
+  const dialed = useRef<{ id: string; at: number } | null>(null)
+  const lastUndo = useRef<(() => void) | null>(null)
+  const noteRef = useRef<HTMLTextAreaElement>(null)
+  const outcomesRef = useRef<HTMLDivElement>(null)
+  const fine = finePointer()
 
   const build = async () => {
     await ensurePlan(new Date())
@@ -37,6 +59,14 @@ export default function Session() {
     build().then(setOrder)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(DRAFTS, JSON.stringify(drafts))
+    } catch {
+      /* private mode: drafts stay in memory */
+    }
+  }, [drafts])
 
   const current = order?.[idx]
   const contact = useLiveQuery(() => (current ? db.contacts.get(current.id) : undefined), [current?.id])
@@ -55,7 +85,34 @@ export default function Session() {
     [sessionId],
   )
 
-  const slot = useMemo(() => nextSession(settings.slots, startedAt.current), [settings.slots])
+  const note = current ? (drafts[current.id] ?? '') : ''
+  const setNote = (s: string) => current && setDrafts((d) => ({ ...d, [current.id]: s }))
+
+  // On a computer, the cursor waits in the note for each new contact.
+  useEffect(() => {
+    setBack(false)
+    // Keep "Copied" when the number was copied on the way here.
+    setCopied((x) => (x === contact?.id ? x : ''))
+    // Each new clinic starts at the top: name, last note and the Call button.
+    window.scrollTo({ top: 0 })
+    if (fine && contact) noteRef.current?.focus({ preventScroll: true })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [contact?.id])
+
+  // On the phone: coming back to the app after tapping Call brings up the results.
+  useEffect(() => {
+    const vis = () => {
+      const d = dialed.current
+      if (document.visibilityState !== 'visible' || !d || d.id !== current?.id || Date.now() - d.at < 3000) return
+      dialed.current = null
+      setBack(true)
+      requestAnimationFrame(() => outcomesRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' }))
+    }
+    document.addEventListener('visibilitychange', vis)
+    return () => document.removeEventListener('visibilitychange', vis)
+  }, [current?.id])
+
+  const slot = useMemo(() => nextSession(settings.slots, startedAt.current, settings.holidays), [settings.slots, settings.holidays])
   const plannedMin = slot && slot.start <= startedAt.current ? Math.round((slot.end.getTime() - startedAt.current.getTime()) / 60000) : 60
   const elapsed = Math.floor((now.getTime() - startedAt.current.getTime()) / 1000)
   const mm = String(Math.floor(elapsed / 60)).padStart(2, '0')
@@ -67,24 +124,39 @@ export default function Session() {
     setEnded(true)
   }
 
-  const save = async (outcome: Outcome, opts: { followUpAt?: string; note?: string }) => {
-    if (!contact) return
-    const undo = await logCall(contact, outcome, { ...opts, sessionId })
-    setNote('')
+  /** Copies a number. The automatic copy after a call stays quiet if the browser refuses it. */
+  const copy = async (phone: string, id: string, quiet = false) => {
+    try {
+      await navigator.clipboard.writeText(phone)
+      setCopied(id)
+    } catch {
+      if (!quiet) toast('This browser did not allow copying.')
+    }
+  }
+
+  const save = async (outcome: Outcome, d: CallDetails) => {
+    if (!contact || !order) return
+    const undo: Undo = await logCall(contact, outcome, { ...d, sessionId })
+    const id = contact.id
+    const typed = note
+    setDrafts(({ [id]: _, ...rest }) => rest)
     const at = idx
-    toast(`${OUTCOME_LABEL[outcome]}${opts.followUpAt ? ` · ${fmtWhen(opts.followUpAt)}` : ''}`, {
-      label: 'Undo',
-      run: async () => {
-        await undoCall(undo, sessionId)
-        setEnded(false)
-        setIdx(at)
-      },
-    })
+    const nextItem = order[idx + 1]
+    const nextContact = nextItem ? await db.contacts.get(nextItem.id) : undefined
+    const run = async () => {
+      lastUndo.current = null
+      await undoCall(undo, sessionId)
+      setDrafts((x) => ({ ...x, [id]: typed }))
+      setEnded(false)
+      setIdx(at)
+    }
+    lastUndo.current = run
+    toast(`${OUTCOME_LABEL[outcome]}${d.followUpAt ? ` · ${fmtWhen(d.followUpAt)}` : ''}${nextContact ? ` · Next: ${nextContact.company}` : ''}`, { label: 'Undo', run })
+    if (nextContact && fine && settings.autoCopy) copy(nextContact.phone, nextContact.id, true)
     next()
   }
 
   const next = () => {
-    setShowScript(false)
     if (order && idx + 1 >= order.length) finish()
     else setIdx((i) => i + 1)
   }
@@ -92,23 +164,43 @@ export default function Session() {
   const skip = () => {
     if (!order || !current) return
     if (idx + 1 >= order.length) return toast('That was the last one')
-    setNote('')
     setOrder([...order.slice(0, idx), ...order.slice(idx + 1), current])
   }
+
+  // Keyboard on a computer: Alt+C copies the number, Alt+S skips, Alt+0 undoes. Alt+1–7 live in the result panel.
+  const keys = useRef({ copy: () => {}, skip, undo: () => {} })
+  keys.current = {
+    copy: () => contact && copy(contact.phone, contact.id),
+    skip,
+    undo: () => lastUndo.current?.(),
+  }
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!e.altKey || e.metaKey || e.ctrlKey) return
+      const act = { KeyC: keys.current.copy, KeyS: keys.current.skip, Digit0: keys.current.undo }[e.code]
+      if (!act) return
+      e.preventDefault()
+      act()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
 
   if (ended || (order && order.length === 0)) {
     const calls = sessionCalls ?? []
     const connected = calls.filter((c) => CONNECTED.includes(c.outcome)).length
-    const demos = calls.filter((c) => c.outcome === 'demo').length
+    const meetings = calls.filter((c) => c.outcome === 'demo').length
     return (
       <div className="pt-safe mx-auto max-w-lg px-4 py-8">
         <h1 className="text-2xl font-semibold">{calls.length ? 'Session done' : 'Nothing left to call'}</h1>
-        <p className="mt-1 text-slate-500">{mm}:{ss} on the phone</p>
+        <p className="mt-1 text-slate-500">
+          {mm}:{ss} on the phone
+        </p>
         <div className="mt-6 grid grid-cols-3 gap-3">
           {[
             ['Calls', calls.length],
             ['Answered', connected],
-            ['Want demo', demos],
+            ['Meetings', meetings],
           ].map(([l, v]) => (
             <Card key={l} className="p-4 text-center">
               <div className="text-3xl font-semibold">{v}</div>
@@ -139,11 +231,22 @@ export default function Session() {
     )
   }
 
-  if (!order || !contact) return <div className="p-8 text-center text-slate-500">Loading…</div>
+  if (!order || !contact || !current) return <div className="p-8 text-center text-slate-500">Loading…</div>
 
   const listNames = (lists ?? []).filter((l) => contact.listIds.includes(l.id))
-  const script = listNames.find((l) => l.script)?.script || settings.opener
+  const listScript = listNames.find((l) => l.script)
   const hoursToday = todayHours(contact.hours, now)
+  const past = (history ?? []).filter((h) => !h.deleted)
+  // The last thing written about this clinic, on top: the follow-up's note, or the latest call note.
+  const noted = past.find((h) => h.note)
+  const lastNote =
+    current.kind === 'followup' && contact.followUpNote
+      ? { at: contact.lastCallAt, text: contact.followUpNote }
+      : noted && { at: noted.at, text: noted.note! }
+  const opener = openerFor(contact, current.kind === 'followup')
+  const fill = (k: Parameters<typeof scriptText>[0]) => fillScript(scriptText(k, settings), contact, settings, now)
+  const max = settings.maxAttempts
+  const done = inRound(contact) && contact.stage !== 'paused' ? Math.min(contact.step ?? contact.attempts, max) : 0
 
   return (
     <div className="pt-safe mx-auto flex min-h-dvh max-w-lg flex-col">
@@ -166,81 +269,154 @@ export default function Session() {
         </div>
       </div>
 
-      <div className="flex-1 space-y-3 px-4 pb-4">
+      <div className="flex-1 space-y-3 px-4 pb-6">
         <Card className="p-4">
           <div className="flex items-start justify-between gap-2">
-            <Badge tone={current!.kind === 'followup' ? 'amber' : current!.kind === 'retry' ? 'slate' : 'blue'}>
-              {KIND_LABEL[current!.kind]}
-              {current!.kind === 'followup' && contact.followUpAt && ` · ${fmtWhen(contact.followUpAt, now)}`}
+            <Badge tone={current.kind === 'followup' ? 'amber' : contact.stage === 'new' || contact.stage === 'paused' ? 'blue' : 'slate'}>
+              {kindLabel(contact, current.kind, max, now)}
             </Badge>
             <span className="truncate text-xs text-slate-500">{listNames.map((l) => l.name).join(', ')}</span>
           </div>
           <h1 className="mt-2 text-xl font-semibold leading-tight">{contact.company}</h1>
           {contact.person && <div className="mt-0.5 text-slate-600 dark:text-slate-300">{contact.person}</div>}
-          <div className="mt-1 flex items-center gap-1 text-sm text-slate-500">
+          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-slate-500">
             {contact.area && (
-              <>
+              <span className="inline-flex items-center gap-1">
                 <MapPin size={14} aria-hidden /> {contact.area}
-              </>
+              </span>
             )}
-            {hoursToday && <span className="ml-1">· today {hoursToday}</span>}
+            {hoursToday && <span>Today {hoursToday}</span>}
+            {contact.website && (
+              <a href={contact.website} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 font-medium text-sky-700 dark:text-sky-400">
+                <ExternalLink size={14} aria-hidden /> {new URL(contact.website).hostname.replace(/^www\./, '')}
+              </a>
+            )}
           </div>
+          {inRound(contact) && (
+            <div className="mt-3 flex items-center gap-1" role="img" aria-label={`${done} of ${max} calls made in this round`}>
+              {Array.from({ length: max }, (_, i) => (
+                <span key={i} className={cx('h-1.5 w-6 rounded-full', i < done ? 'bg-slate-500' : 'bg-slate-200 dark:bg-slate-700')} />
+              ))}
+            </div>
+          )}
           <div className="mt-3">
             <ContactFacts c={contact} now={now} />
           </div>
-          {contact.followUpNote && (
-            <p className="mt-3 rounded-xl bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-200">{contact.followUpNote}</p>
+          {lastNote && (
+            <p className="mt-3 border-l-4 border-amber-400 bg-amber-50 py-2 pl-3 pr-2 text-sm text-amber-950 dark:bg-amber-950/40 dark:text-amber-100">
+              {lastNote.at && <span className="font-semibold">{fmtWhen(lastNote.at, now)}: </span>}
+              {lastNote.text}
+            </p>
           )}
-          {history && history.filter((h) => !h.deleted).length > 0 && (
-            <ul className="mt-3 space-y-1 text-sm text-slate-600 dark:text-slate-400">
-              {history
-                .filter((h) => !h.deleted)
-                .slice(0, 3)
-                .map((h) => (
-                  <li key={h.id}>
-                    <span className="font-medium">{fmtWhen(h.at, now)}</span> · {OUTCOME_LABEL[h.outcome]}
-                    {h.note && ` · ${h.note}`}
-                  </li>
-                ))}
+          {past.length > 0 && (
+            <ul className="mt-3 space-y-0.5 text-sm text-slate-600 dark:text-slate-400">
+              {past.slice(0, 3).map((h) => (
+                <li key={h.id}>
+                  <span className="font-medium">{fmtWhen(h.at, now)}</span> · {OUTCOME_LABEL[h.outcome]}
+                  {h.reason && ` · ${h.reason}`}
+                  {h.note && h.note !== lastNote?.text && ` · ${h.note}`}
+                </li>
+              ))}
             </ul>
           )}
-          {contact.website && (
-            <a href={contact.website} target="_blank" rel="noopener noreferrer" className="mt-3 inline-flex items-center gap-1 text-sm font-medium text-sky-700 dark:text-sky-400">
-              <ExternalLink size={14} aria-hidden /> {new URL(contact.website).hostname.replace(/^www\./, '')}
-            </a>
-          )}
         </Card>
-
-        {script && (
-          <Card className="p-4">
-            <button onClick={() => setShowScript(!showScript)} className="text-sm font-medium text-slate-600 dark:text-slate-300">
-              {showScript ? 'Hide script' : 'Show script'}
-            </button>
-            {showScript && <p className="mt-2 whitespace-pre-wrap text-[15px] leading-relaxed">{script}</p>}
-          </Card>
-        )}
 
         <div className="flex gap-2">
           <a
             href={`tel:${contact.phone}`}
+            onClick={() => (dialed.current = { id: contact.id, at: Date.now() })}
             className="flex h-16 flex-1 items-center justify-center gap-2 rounded-2xl bg-emerald-600 text-lg font-semibold text-white hover:bg-emerald-700 active:bg-emerald-800"
           >
             <Phone size={22} aria-hidden /> {formatPhone(contact.phone)}
           </a>
+          {fine && (
+            <button
+              onClick={() => copy(contact.phone, contact.id)}
+              aria-label="Copy the number"
+              aria-keyshortcuts="Alt+C"
+              title={`Copy the number (${MOD}C)`}
+              className="flex h-16 w-16 flex-col items-center justify-center gap-0.5 rounded-2xl bg-white text-xs ring-1 ring-slate-300 hover:bg-slate-50 dark:bg-slate-900 dark:ring-slate-700"
+            >
+              {copied === contact.id ? <Check size={20} aria-hidden /> : <Copy size={20} aria-hidden />}
+              <span className="text-slate-500">{copied === contact.id ? 'Copied' : `${MOD}C`}</span>
+            </button>
+          )}
           <button
             onClick={skip}
             aria-label="Skip for now"
-            title="Skip for now"
+            aria-keyshortcuts="Alt+S"
+            title={fine ? `Skip for now (${MOD}S)` : 'Skip for now'}
             className="flex h-16 w-16 items-center justify-center rounded-2xl bg-white ring-1 ring-slate-300 hover:bg-slate-50 dark:bg-slate-900 dark:ring-slate-700"
           >
             <SkipForward size={22} />
           </button>
         </div>
 
-        <div className="pt-1">
-          <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">How did it go?</div>
-          <OutcomePanel onSave={save} defaultTime={settings.slots[0]?.start ?? '10:00'} note={note} setNote={setNote} />
+        <Card className="space-y-3 p-4">
+          <div>
+            <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-500">{SCRIPT_NAME[opener]}</h2>
+            <p lang="es" className="mt-1 text-[15px] leading-relaxed">
+              {fill(opener)}
+            </p>
+          </div>
+          {opener !== 'afterLoom' && (
+            <div>
+              <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-500">{SCRIPT_NAME.boss}</h2>
+              <p lang="es" className="mt-1 text-[15px] leading-relaxed">
+                {contact.hook && <strong className="font-semibold">{contact.hook.trim()} </strong>}
+                {fill('boss')}
+              </p>
+              {!contact.hook && (
+                <button onClick={() => go(`contact/${contact.id}`)} className="mt-1 text-xs font-medium text-slate-500 underline underline-offset-2">
+                  Add an opening detail from their website
+                </button>
+              )}
+            </div>
+          )}
+          <details>
+            <summary className="cursor-pointer text-sm font-medium text-slate-600 dark:text-slate-300">{SCRIPT_NAME.email}</summary>
+            <p lang="es" className="mt-1 text-[15px] leading-relaxed">
+              {fill('email')}
+            </p>
+          </details>
+          {listScript?.script && (
+            <details>
+              <summary className="cursor-pointer text-sm font-medium text-slate-600 dark:text-slate-300">Script for {listScript.name}</summary>
+              <p className="mt-1 whitespace-pre-wrap text-[15px] leading-relaxed">{listScript.script}</p>
+            </details>
+          )}
+          {settings.opener?.trim() && (
+            <details>
+              <summary className="cursor-pointer text-sm font-medium text-slate-600 dark:text-slate-300">Your extra script</summary>
+              <p className="mt-1 whitespace-pre-wrap text-[15px] leading-relaxed">{settings.opener}</p>
+            </details>
+          )}
+          {(!settings.me?.trim() || !settings.company?.trim()) && (
+            <a href="#/settings" className="block text-sm font-medium text-sky-700 underline underline-offset-2 dark:text-sky-400">
+              Add your name and company in Settings
+            </a>
+          )}
+        </Card>
+
+        <div ref={outcomesRef} className="pt-1">
+          <OutcomePanel
+            contact={contact}
+            settings={settings}
+            note={note}
+            setNote={setNote}
+            onSave={save}
+            hotkeys
+            noteRef={noteRef}
+            highlight={back}
+            heading={back ? `How did the call with ${contact.company} go?` : 'How did it go?'}
+          />
         </div>
+
+        {fine && (
+          <p className="pt-2 text-center text-xs text-slate-500">
+            {MOD}1–7 result · {MOD}C copy number · {MOD}S skip · {MOD}0 undo · {MOD === '⌥' ? '⌘↵' : 'Ctrl+↵'} save
+          </p>
+        )}
       </div>
     </div>
   )

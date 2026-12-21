@@ -1,3 +1,5 @@
+import { minuteOfDay, weekday } from './dates'
+
 /**
  * Parses Google-Maps-style weekly hours, e.g.
  * "Monday: 9:00 AM – 8:00 PM; Tuesday: 10:00 AM – 1:30 PM, 4:00 – 8:00 PM; Saturday: Closed"
@@ -57,13 +59,14 @@ const fmt = (min: number) => `${String(Math.floor(min / 60) % 24).padStart(2, '0
 
 export type OpenState = 'open' | 'closed' | 'unknown'
 
+/** Open or closed right now, in Spain's time. */
 export function openStatus(raw: string | undefined, now = new Date()): { state: OpenState; label: string } {
   const week = parseHours(raw)
   if (!week) return { state: 'unknown', label: '' }
-  const ranges = week.get(now.getDay())
+  const ranges = week.get(weekday(now))
   if (!ranges) return { state: 'unknown', label: '' }
   if (!ranges.length) return { state: 'closed', label: 'Closed today' }
-  const m = now.getHours() * 60 + now.getMinutes()
+  const m = minuteOfDay(now)
   for (const [s, e] of ranges) {
     if (m >= s && m < e) return { state: 'open', label: `Open · closes ${fmt(e)}` }
   }
@@ -73,7 +76,7 @@ export function openStatus(raw: string | undefined, now = new Date()): { state: 
 }
 
 export function todayHours(raw: string | undefined, now = new Date()): string {
-  const ranges = parseHours(raw)?.get(now.getDay())
+  const ranges = parseHours(raw)?.get(weekday(now))
   if (!ranges) return ''
   if (!ranges.length) return 'Closed'
   return ranges.map(([s, e]) => `${fmt(s)}–${fmt(e)}`).join(', ')
