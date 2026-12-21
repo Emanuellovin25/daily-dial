@@ -61,7 +61,8 @@ export function fillScript(text: string, c: Contact, s: Settings, now = new Date
 
 /** The opener for where this contact is now. */
 export function openerFor(c: Contact, followUp: boolean): ScriptKey {
-  if (c.loomAt) return 'afterLoom'
+  // The calls after the Loom. A clinic back from a pause starts again with the first opener.
+  if (c.stage === 'loom' || (c.stage === 'test' && c.loomAt)) return 'afterLoom'
   if (followUp) return 'promised'
   if (inRound(c) && nextCallNo(c) > 1) return 'again'
   return 'first'

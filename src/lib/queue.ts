@@ -1,9 +1,10 @@
-import { CLOSED_STAGES, type Consent, type Contact, type NewOrder, type Outcome, type Plan, type Settings, type Stage } from '../types'
+import { CLOSED_STAGES, LOOM_CALLS, type Consent, type Contact, type NewOrder, type Outcome, type Plan, type Settings, type Stage } from '../types'
 import { addDays, dayKey, endOfDay, fmtDate, half } from './dates'
 import { addCallDays, atCallTime, calOf, nextCallDay } from './calendar'
 import { openStatus } from './hours'
 
-export type QueueKind = 'followup' | 'retry' | 'new'
+/** followup: a promised call. loom: one of the calls after the Loom. retry: next call of a round. new: first call of a round. */
+export type QueueKind = 'followup' | 'loom' | 'retry' | 'new'
 
 export interface QueueItem {
   contact: Contact
@@ -17,6 +18,9 @@ export const calledToday = (c: Contact, now = new Date()) => !!c.lastCallAt && d
 /** Calling days between one call of a round and the next: call 2 the next calling day, then every other one. */
 export const GAPS = [1, 2, 2, 2]
 export const gapAfter = (callNo: number) => GAPS[Math.min(Math.max(callNo, 1), GAPS.length) - 1]
+
+/** Calling days between the calls after the Loom. The first one is the next calling day. */
+export const LOOM_GAP = 2
 
 /** Calls 1, 3 and 5 in the morning, 2 and 4 in the afternoon, so each try lands at another time of day. */
 export const halfOf = (callNo: number): 'am' | 'pm' => (callNo % 2 === 1 ? 'am' : 'pm')
@@ -162,7 +166,7 @@ export const tryFitsNow = (c: Contact, now: Date) => !c.retryAt || half(new Date
 export function sessionOrder(items: QueueItem[], now = new Date()): QueueItem[] {
   const soon = new Date(now.getTime() + 15 * 60_000).toISOString()
   const group = (i: QueueItem) => {
-    if (i.kind === 'followup') return i.contact.followUpAt! <= soon ? 0 : 4
+    if (i.kind === 'followup' || i.kind === 'loom') return i.contact.followUpAt! <= soon ? 0 : 4
     if (i.kind === 'new') return 2
     return tryFitsNow(i.contact, now) ? 1 : 3
   }
@@ -188,7 +192,8 @@ export function applyOutcome(
   const cal = calOf(settings)
   const next: Contact = { ...c, attempts: c.attempts + 1, lastCallAt: now.toISOString(), lastOutcome: outcome }
   if (inRound(c)) next.step = nextCallNo(c)
-  const warm: Stage[] = ['talked', 'interested', 'test', 'demo']
+  const warm: Stage[] = ['talked', 'interested', 'test', 'demo', 'proposal']
+  const notes: string[] = []
   const setFollowUp = (stage: Stage) => {
     next.stage = stage
     next.followUpAt = opts.followUpAt ?? atCallTime(nextCallDay(now, cal, true), settings, 'am').toISOString()
@@ -200,6 +205,22 @@ export function applyOutcome(
     case 'gatekeeper':
     case 'no_answer':
     case 'busy': {
+      if (c.stage === 'loom') {
+        // After the Loom the clinic gets LOOM_CALLS calls, morning and afternoon in turn.
+        // After the last unanswered one it rests like a round with no answer, then starts again as new.
+        const k = (c.loomCalls ?? 0) + 1
+        next.loomCalls = k
+        if (k >= LOOM_CALLS) {
+          next.stage = 'paused'
+          next.followUpAt = undefined
+          next.followUpNote = undefined
+          next.retryAt = pauseEnd(now, settings).toISOString()
+        } else {
+          next.followUpAt = atCallTime(addCallDays(now, LOOM_GAP, cal), settings, halfOf(k + 1)).toISOString()
+          next.retryAt = undefined
+        }
+        break
+      }
       if (warm.includes(c.stage)) {
         // A warm lead who did not pick up: keep it as a follow-up, next calling day, at the other time of day.
         next.followUpAt = atCallTime(nextCallDay(now, cal, true), settings, half(now) === 'am' ? 'pm' : 'am').toISOString()
@@ -219,9 +240,21 @@ export function applyOutcome(
       break
     }
     case 'callback':
-      setFollowUp(c.stage === 'interested' || c.stage === 'test' || c.stage === 'demo' ? c.stage : 'talked')
+      setFollowUp((['interested', 'test', 'loom', 'demo', 'proposal'] as Stage[]).includes(c.stage) ? c.stage : 'talked')
       break
-    case 'test':
+    case 'test': {
+      // A new test after an earlier one: what the earlier one got goes into the notes, so nothing is lost.
+      const earlier = [
+        c.testSentAt && `test sent ${fmtDate(c.testSentAt, { day: 'numeric', month: 'short' })}`,
+        c.testReply && `their reply: ${c.testReply}`,
+        c.loomAt && `Loom sent ${fmtDate(c.loomAt, { day: 'numeric', month: 'short' })}`,
+        c.loomUrl,
+      ].filter(Boolean)
+      if (earlier.length) notes.push(`Earlier test: ${earlier.join('; ')}`)
+      next.testReply = undefined
+      next.loomUrl = undefined
+      next.loomAt = undefined
+      next.loomCalls = undefined
       // They agreed to the test as a patient, the video and a call after. Next: send the test message.
       next.stage = 'test'
       next.consent = { who: '', channel: 'WhatsApp', to: '', ...opts.consent, at: now.toISOString() }
@@ -230,6 +263,7 @@ export function applyOutcome(
       next.followUpNote = undefined
       next.retryAt = undefined
       break
+    }
     case 'interested':
       setFollowUp('interested')
       break
@@ -245,9 +279,10 @@ export function applyOutcome(
       next.retryAt = undefined
       break
   }
-  if (opts.note) {
+  if (opts.note) notes.unshift(opts.note)
+  if (notes.length) {
     const stamp = fmtDate(now, { day: 'numeric', month: 'short' })
-    next.notes = [`${stamp}: ${opts.note}`, c.notes].filter(Boolean).join('\n')
+    next.notes = [...notes.map((x) => `${stamp}: ${x}`), c.notes].filter(Boolean).join('\n')
   }
   return next
 }

@@ -67,6 +67,7 @@ export const DEFAULT_SETTINGS: Settings = {
   scripts: {},
   chips: DEFAULT_CHIPS,
   autoCopy: true,
+  dealValue: 2497,
   v: SETTINGS_VERSION,
 }
 
@@ -86,6 +87,27 @@ export function updateSettings(patch: Partial<Settings>): Promise<void> {
     await saveOne('settings', { ...cur, ...patch })
   })
   settingsQueue = run.catch(() => {})
+  return run
+}
+
+const contactQueues = new Map<string, Promise<unknown>>()
+/**
+ * Changes one contact, starting from the stored row, one change at a time per contact,
+ * so a field saved on blur and a button tapped right after can't overwrite each other.
+ * The change returns the new row, or null to leave it as it is. Resolves to the saved row.
+ */
+export function updateContact(id: string, change: (c: Contact) => Contact | null): Promise<Contact | null> {
+  const run = (contactQueues.get(id) ?? Promise.resolve()).then(async () => {
+    const cur = await db.contacts.get(id)
+    if (!cur || cur.deleted) return null
+    const next = change(cur)
+    if (!next) return null
+    await saveOne('contacts', next)
+    return next
+  })
+  const tail = run.catch(() => {})
+  contactQueues.set(id, tail)
+  tail.then(() => contactQueues.get(id) === tail && contactQueues.delete(id))
   return run
 }
 

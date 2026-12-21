@@ -9,6 +9,7 @@ A personal cold-call planner that installs on your phone (PWA). You import your 
 - **Follow-ups**: Call back / Gatekeeper / Interested / Meeting ask for a date (presets or exact time). No answer moves the contact along its round (see below).
 - **Lists**: import CSV or Excel (several files at once), automatic column matching (EN/ES/RO titles), phone numbers normalised to +34…, duplicates merged across lists. Pause a list or pick which lists feed today's new contacts. A script per list.
 - **Sessions in your calendar**: downloads an `.ics` with repeating events and a 10-minute reminder.
+- **Pipeline**: open deals by stage (Interested, Test, Loom, Meeting, Proposal, Client) with counts and € a month per stage. Each deal is worth 2,497 € a month unless the clinic has its own value.
 - **Stats**: calls per day vs target, answer rate, meetings, outcomes, pipeline.
 - **Data**: CSV export, JSON backup and restore, erase a contact (GDPR request), erase everything.
 - Works offline. Sync between phone and laptop through Supabase (optional).
@@ -18,7 +19,9 @@ A personal cold-call planner that installs on your phone (PWA). You import your 
 - **Time zone**: every date and time is Spain's (Europe/Madrid), whatever zone the phone or laptop is set to.
 - **Calling days**: the weekdays of your calling sessions (Tuesday to Friday by default; Monday is for preparing lists), minus the days off in Settings. Spain's national holidays for 2026–2028 are preset; add regional ones there.
 - **Rounds**: a contact who doesn't answer gets up to 5 calls (Settings → Calls per round) over two weeks: call 2 the next calling day, then every other calling day. Calls 1, 3 and 5 are planned for the morning session, 2 and 4 for the afternoon. After the last one it is **Paused** for 90 days, then comes back as a new contact for a new round.
-- **Daily limits**: 100 calls a day, 25 of them new, by default. Promised follow-ups and tries come first; new contacts fill what is left. Tries that don't fit move to the next calling day, and Today says how many.
+- **Daily limits**: 100 calls a day, 25 of them new, by default. Promised follow-ups and calls after the Loom come first, then tries; new contacts fill what is left. Tries that don't fit move to the next calling day, and Today says how many.
+- **After the Loom**: the clinic gets 3 calls: the next calling day in the morning, then two calling days later in the afternoon, then two calling days later in the morning. They come first in the session, with the "after the Loom" opener. After the 3rd unanswered call (no answer, busy or reception only) the clinic is **Paused** for 90 days and then starts again as a new contact, with the first opener; the reply, the Loom link and its date stay on the clinic. A call-back keeps it after the Loom; Meeting set moves it on.
+- **Pipeline stages**: Interested (asked for a call-back or is interested), Test, Loom, Meeting, Proposal, Client; closed ones are Lost, Do not call and Wrong number. *Wants the proposal* plans a call two calling days later; *Follow up in 2 days* moves it on again. Stored stage names are unchanged (a meeting is still `demo`, a client `won`); `loom` and `proposal` are new.
 - **Upgrading**: data from the earlier version is upgraded on each device when the app starts. Old default settings (30 calls, 4 tries, one Monday–Friday session) become the new defaults; values you changed are kept. Contacts the old version closed after their last unanswered try are paused instead, 90 days from their last call.
 
 ## On the call
@@ -27,6 +30,9 @@ A personal cold-call planner that installs on your phone (PWA). You import your 
 - **Last note on top**, then the last calls. **Quick notes** add common facts with a tap (edit them in Settings).
 - **Seven results**: No answer, Reception only (both count as a call of the round), Call back, Accepts the test, Meeting set, Refused, Wrong number. Call back and Meeting set offer one-tap times on the next calling days.
 - **Test as a patient**: *Accepts the test* asks who agreed and where the video goes, and saves it with the date and time. The test then shows on Today until you mark the message sent.
+- **The Loom**: two days after the test message the clinic moves to *Looms to send* on Today (sooner from its page if you like). Write what they replied and when, paste the Loom link (only `http` and `https` links are kept) and tap *I sent the Loom*. Today then shows the clinic under *After the Loom*.
+- **Meetings**: after *Meeting set*, on the call screen or the clinic's page, a banner offers *Add to calendar*: a `.ics` file in Spain's time with the clinic's phone, a 15-minute reminder and the Loom link. The clinic's page keeps the button while the meeting is ahead. The call screen shows what to ask in the meeting (totals only, never lists of patients) and the next step: *Wants the proposal*, *Became a client* or *Didn't sign*.
+- **Stage and value on each clinic**: the clinic's page shows its pipeline stage; tap a stage to move it (Test and Meeting open the call result, since they need consent or a time). Each move is noted with its date at the top of the notes and can be undone. The value field takes 2497, 2.497 or 2,497; empty means the default from Settings.
 - **On the phone**: tap the number to call; when you come back to the app, the results are highlighted.
 - **On a computer**: Alt+1–7 (⌥ on a Mac) picks a result, Ctrl/⌘+Enter saves a form, Alt+C copies the number, Alt+S skips, Alt+0 undoes. After each call the next number is copied, ready to paste into a softphone (turn this off in Settings).
 

@@ -4,6 +4,7 @@ import { Flame } from 'lucide-react'
 import { db } from '../db'
 import { addDays, dayKey, startOfDay } from '../lib/dates'
 import { calOf } from '../lib/calendar'
+import { eur, summarizePipeline } from '../lib/pipeline'
 import { perDay, perList, rate, streak, summarize, type DayStat, type Totals } from '../lib/stats'
 import { OUTCOME_LABEL, STAGE_LABEL, type Call, type Outcome, type Stage } from '../types'
 import { Card, PageHeader, cx, useNow, useSettings } from '../components/ui'
@@ -40,6 +41,11 @@ export default function Stats() {
     })
     return m
   }, [])
+  const deals = useLiveQuery(
+    () => db.contacts.where('stage').anyOf(['talked', 'interested', 'test', 'loom', 'demo', 'proposal', 'won']).toArray(),
+    [],
+  )
+  const open = deals && summarizePipeline(deals, settings).open
   const lists = useLiveQuery(() => db.lists.toArray().then((l) => l.filter((x) => !x.deleted)), [])
 
   const since = period === 'all' ? '' : addDays(startOfDay(now), period === 'today' ? 0 : -(Number(period) - 1)).toISOString()
@@ -109,10 +115,10 @@ export default function Stats() {
             </div>
             <div className="text-sm text-slate-500">day streak at {settings.dailyTarget}+ calls</div>
           </Card>
-          <Card className="p-4">
-            <div className="text-2xl font-semibold">{(pipeline?.get('demo') ?? 0) + (pipeline?.get('interested') ?? 0)}</div>
-            <div className="text-sm text-slate-500">open leads (meetings + interested)</div>
-          </Card>
+          <a href="#/pipeline" className="block rounded-2xl bg-white p-4 ring-1 ring-slate-200 hover:bg-slate-50 dark:bg-slate-900 dark:ring-slate-800 dark:hover:bg-slate-800">
+            <div className="text-2xl font-semibold tabular-nums">{open?.count ?? 0}</div>
+            <div className="text-sm text-slate-500">open deals · {eur(open?.value ?? 0)} a month</div>
+          </a>
         </div>
 
         <DailyChart calls={calls} now={now} target={settings.dailyTarget} />
@@ -173,7 +179,7 @@ export default function Stats() {
           <Card className="p-4">
             <h2 className="text-sm font-semibold">Pipeline now</h2>
             <dl className="mt-3 grid grid-cols-2 gap-x-6 gap-y-1.5 text-sm">
-              {(['demo', 'test', 'interested', 'talked', 'attempted', 'paused', 'won', 'lost', 'new', 'dnc'] as Stage[]).map((s) => (
+              {(['interested', 'talked', 'test', 'loom', 'demo', 'proposal', 'won', 'attempted', 'paused', 'new', 'lost', 'dnc', 'invalid'] as Stage[]).map((s) => (
                 <div key={s} className="flex justify-between">
                   <dt className="text-slate-500">{STAGE_LABEL[s]}</dt>
                   <dd className="font-medium tabular-nums">{(pipeline.get(s) ?? 0).toLocaleString('en-GB')}</dd>

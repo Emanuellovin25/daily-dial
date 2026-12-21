@@ -8,10 +8,12 @@ import { todayHours } from '../lib/hours'
 import { nextSession } from '../lib/ics'
 import { formatPhone } from '../lib/phone'
 import { inRound, nextCallNo, sessionOrder, type QueueKind } from '../lib/queue'
+import { loomLink } from '../lib/pipeline'
 import { SCRIPT_NAME, fillScript, openerFor, scriptText } from '../lib/scripts'
-import { CONNECTED, OUTCOME_LABEL, type Call, type Contact, type Outcome } from '../types'
+import { CONNECTED, LOOM_CALLS, OUTCOME_LABEL, STAGE_LABEL, type Call, type Contact, type Outcome } from '../types'
 import { Badge, Button, Card, cx, go, useNow, useSettings, useToast } from '../components/ui'
-import { ContactFacts, MOD, OutcomePanel, finePointer } from '../components/contact'
+import { ContactFacts, MOD, OutcomePanel, STAGE_TONE, finePointer, loomCallNo } from '../components/contact'
+import { MeetingSaved, StageSteps } from '../components/pipeline'
 
 const DRAFTS = 'dd-drafts'
 const readDrafts = (): Record<string, string> => {
@@ -24,6 +26,7 @@ const readDrafts = (): Record<string, string> => {
 
 /** The badge on the contact: where it is in its round, or which follow-up. */
 function kindLabel(c: Contact, kind: QueueKind, max: number, now: Date) {
+  if (kind === 'loom') return `After the Loom · call ${loomCallNo(c)} of ${LOOM_CALLS}${c.followUpAt ? ` · ${fmtWhen(c.followUpAt, now)}` : ''}`
   if (kind === 'followup') return `Follow-up${c.followUpAt ? ` · ${fmtWhen(c.followUpAt, now)}` : ''}`
   if (c.stage === 'paused') return `Back after a pause · call 1 of ${max}`
   return `${c.stage === 'new' ? 'New · c' : 'C'}all ${nextCallNo(c)} of ${max}`
@@ -42,6 +45,8 @@ export default function Session() {
   const [drafts, setDrafts] = useState(readDrafts)
   const [copied, setCopied] = useState('')
   const [back, setBack] = useState(false)
+  // The last meeting set in this session, with its calendar file one tap away.
+  const [meeting, setMeeting] = useState<Contact | null>(null)
   const dialed = useRef<{ id: string; at: number } | null>(null)
   const lastUndo = useRef<(() => void) | null>(null)
   const noteRef = useRef<HTMLTextAreaElement>(null)
@@ -143,8 +148,10 @@ export default function Session() {
     const at = idx
     const nextItem = order[idx + 1]
     const nextContact = nextItem ? await db.contacts.get(nextItem.id) : undefined
+    if (outcome === 'demo') setMeeting((await db.contacts.get(id)) ?? null)
     const run = async () => {
       lastUndo.current = null
+      setMeeting((m) => (m?.id === id ? null : m))
       await undoCall(undo, sessionId)
       setDrafts((x) => ({ ...x, [id]: typed }))
       setEnded(false)
@@ -153,6 +160,20 @@ export default function Session() {
     lastUndo.current = run
     toast(`${OUTCOME_LABEL[outcome]}${d.followUpAt ? ` · ${fmtWhen(d.followUpAt)}` : ''}${nextContact ? ` · Next: ${nextContact.company}` : ''}`, { label: 'Undo', run })
     if (nextContact && fine && settings.autoCopy) copy(nextContact.phone, nextContact.id, true)
+    next()
+  }
+
+  /** Undo of a meeting or proposal step: puts the clinic back as it was and returns to it. */
+  const restore = async (before: Contact, at: number) => {
+    lastUndo.current = null
+    await saveOne('contacts', before)
+    setEnded(false)
+    setIdx(at)
+  }
+  /** After a meeting or proposal step (no call is logged), on to the next clinic. */
+  const moved = (before: Contact) => {
+    const at = idx
+    lastUndo.current = () => restore(before, at)
     next()
   }
 
@@ -196,6 +217,11 @@ export default function Session() {
         <p className="mt-1 text-slate-500">
           {mm}:{ss} on the phone
         </p>
+        {meeting && (
+          <div className="mt-4">
+            <MeetingSaved c={meeting} now={now} onClose={() => setMeeting(null)} />
+          </div>
+        )}
         <div className="mt-6 grid grid-cols-3 gap-3">
           {[
             ['Calls', calls.length],
@@ -270,6 +296,7 @@ export default function Session() {
       </div>
 
       <div className="flex-1 space-y-3 px-4 pb-6">
+        {meeting && <MeetingSaved c={meeting} now={now} onClose={() => setMeeting(null)} />}
         <Card className="p-4">
           <div className="flex items-start justify-between gap-2">
             <Badge tone={current.kind === 'followup' ? 'amber' : contact.stage === 'new' || contact.stage === 'paused' ? 'blue' : 'slate'}>
@@ -277,7 +304,10 @@ export default function Session() {
             </Badge>
             <span className="truncate text-xs text-slate-500">{listNames.map((l) => l.name).join(', ')}</span>
           </div>
-          <h1 className="mt-2 text-xl font-semibold leading-tight">{contact.company}</h1>
+          <h1 className="mt-2 flex flex-wrap items-center gap-x-2 text-xl font-semibold leading-tight">
+            {contact.company}
+            {!inRound(contact) && current.kind !== 'loom' && <Badge tone={STAGE_TONE[contact.stage]}>{STAGE_LABEL[contact.stage]}</Badge>}
+          </h1>
           {contact.person && <div className="mt-0.5 text-slate-600 dark:text-slate-300">{contact.person}</div>}
           <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-slate-500">
             {contact.area && (
@@ -302,6 +332,20 @@ export default function Session() {
           <div className="mt-3">
             <ContactFacts c={contact} now={now} />
           </div>
+          {contact.loomAt && contact.stage === 'loom' && (
+            <p className="mt-3 text-sm text-slate-600 dark:text-slate-300">
+              Loom sent {fmtWhen(contact.loomAt, now)}
+              {contact.loomUrl && loomLink(contact.loomUrl) && (
+                <>
+                  {' · '}
+                  <a href={loomLink(contact.loomUrl)!} target="_blank" rel="noopener noreferrer" className="font-medium text-sky-700 underline underline-offset-2 dark:text-sky-400">
+                    Open the Loom
+                  </a>
+                </>
+              )}
+              {contact.testReply && <span className="block">Their reply to the test: {contact.testReply}</span>}
+            </p>
+          )}
           {lastNote && (
             <p className="mt-3 border-l-4 border-amber-400 bg-amber-50 py-2 pl-3 pr-2 text-sm text-amber-950 dark:bg-amber-950/40 dark:text-amber-100">
               {lastNote.at && <span className="font-semibold">{fmtWhen(lastNote.at, now)}: </span>}
@@ -359,7 +403,8 @@ export default function Session() {
               {fill(opener)}
             </p>
           </div>
-          {opener !== 'afterLoom' && (
+          {/* The pitch to the decision maker is for cold calls, not after the Loom, a meeting or a proposal. */}
+          {opener !== 'afterLoom' && contact.stage !== 'demo' && contact.stage !== 'proposal' && (
             <div>
               <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-500">{SCRIPT_NAME.boss}</h2>
               <p lang="es" className="mt-1 text-[15px] leading-relaxed">
@@ -397,6 +442,13 @@ export default function Session() {
             </a>
           )}
         </Card>
+
+        {(contact.stage === 'demo' || contact.stage === 'proposal') && (
+          <Card className="p-4">
+            <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">{contact.stage === 'demo' ? 'After the meeting' : 'The proposal'}</h2>
+            <StageSteps c={contact} settings={settings} onMoved={moved} undoTo={(b) => restore(b, idx)} />
+          </Card>
+        )}
 
         <div ref={outcomesRef} className="pt-1">
           <OutcomePanel

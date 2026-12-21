@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState, type Ref } from 'react'
-import { Check, ChevronRight, Copy, Phone, Star } from 'lucide-react'
-import { OUTCOMES, OUTCOME_LABEL, REASONS, STAGE_LABEL, type Contact, type Outcome, type Settings, type Stage } from '../types'
-import { addDays, atTime, dayKey, fmtWhen, fromLocalInput } from '../lib/dates'
+import { Check, ChevronRight, Copy, ExternalLink, Phone, Star } from 'lucide-react'
+import { LOOM_CALLS, OUTCOMES, OUTCOME_LABEL, REASONS, STAGE_LABEL, type Contact, type Outcome, type Settings, type Stage } from '../types'
+import { addDays, atTime, dayKey, fmtDate, fmtWhen, fromLocalInput } from '../lib/dates'
 import { addCallDays, calOf, callDayLabel, nextCallDay, quickTimes, type Cal } from '../lib/calendar'
 import type { CallDetails } from '../lib/actions'
 import { scriptText, toggleChip } from '../lib/scripts'
-import { saveOne } from '../db'
+import { updateContact } from '../db'
+import { loomDue, loomDueAt, loomLink, markLoomSent } from '../lib/pipeline'
 import { openStatus } from '../lib/hours'
 import { formatPhone } from '../lib/phone'
-import { Badge, Button, Field, cx, go, inputCls, type Tone } from './ui'
+import { Badge, Button, Field, cx, go, inputCls, useToast, type Tone } from './ui'
 import { nextCallNo, type QueueKind } from '../lib/queue'
 
 export const STAGE_TONE: Record<Stage, Tone> = {
@@ -17,7 +18,9 @@ export const STAGE_TONE: Record<Stage, Tone> = {
   talked: 'amber',
   interested: 'violet',
   test: 'violet',
+  loom: 'violet',
   demo: 'green',
+  proposal: 'green',
   paused: 'slate',
   won: 'green',
   lost: 'slate',
@@ -44,6 +47,11 @@ export function ContactRow({ c, kind, now, rounds }: { c: Contact; kind?: QueueK
           {kind === 'followup' && c.followUpAt && (
             <Badge tone={overdue ? 'red' : 'amber'}>Follow-up {fmtWhen(c.followUpAt, now)}</Badge>
           )}
+          {kind === 'loom' && c.followUpAt && (
+            <Badge tone={overdue ? 'red' : 'violet'}>
+              After the Loom · call {loomCallNo(c)} of {LOOM_CALLS} · {fmtWhen(c.followUpAt, now)}
+            </Badge>
+          )}
           {kind === 'retry' && (
             <Badge>
               Call {nextCallNo(c)}
@@ -51,7 +59,7 @@ export function ContactRow({ c, kind, now, rounds }: { c: Contact; kind?: QueueK
             </Badge>
           )}
           {kind === 'new' && c.stage === 'paused' && <Badge tone="blue">Back after a pause</Badge>}
-          {kind !== 'new' && c.stage !== 'new' && c.stage !== 'attempted' && <Badge tone={STAGE_TONE[c.stage]}>{STAGE_LABEL[c.stage]}</Badge>}
+          {kind !== 'new' && kind !== 'loom' && c.stage !== 'new' && c.stage !== 'attempted' && <Badge tone={STAGE_TONE[c.stage]}>{STAGE_LABEL[c.stage]}</Badge>}
           {c.tier && <Badge tone="violet">{c.tier}</Badge>}
           <OpenBadge hours={c.hours} now={now} />
         </div>
@@ -67,6 +75,9 @@ export function ContactRow({ c, kind, now, rounds }: { c: Contact; kind?: QueueK
     </div>
   )
 }
+
+/** Which of the calls after the Loom comes next (1 to LOOM_CALLS). */
+export const loomCallNo = (c: Contact) => Math.min((c.loomCalls ?? 0) + 1, LOOM_CALLS)
 
 export function ContactFacts({ c, now }: { c: Contact; now: Date }) {
   return (
@@ -144,6 +155,7 @@ export function OutcomePanel({
   noteRef,
   heading = 'How did it go?',
   highlight,
+  request,
 }: {
   contact: Contact
   settings: Settings
@@ -154,6 +166,8 @@ export function OutcomePanel({
   noteRef?: Ref<HTMLTextAreaElement>
   heading?: string
   highlight?: boolean
+  /** Opens a result's form from outside, e.g. from the stage path. Change `n` to open it again. */
+  request?: { outcome: Outcome; n: number }
 }) {
   const [open, setOpen] = useState<Outcome | null>(null)
   const [f, setF] = useState<Form>(() => blank(contact))
@@ -167,17 +181,29 @@ export function OutcomePanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [contact.id])
 
+  useEffect(() => {
+    if (!request) return
+    setOpen(request.outcome)
+    setF((x) => ({ ...x, err: '', date: x.date || dayKey(nextCallDay(new Date(), cal, true)) }))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [request?.n])
+
   const set = (p: Partial<Form>) => setF((x) => ({ ...x, ...p, err: '' }))
   const base = (): CallDetails => ({ note: note.trim() || undefined })
+  // The form closes once the result is saved.
+  const done = (o: Outcome, d: CallDetails) => {
+    setOpen(null)
+    onSave(o, d)
+  }
 
   const pick = (o: Outcome) => {
     if (WITH_FORM.includes(o)) {
       setOpen((cur) => (cur === o ? null : o))
       setF((x) => ({ ...x, err: '', date: x.date || dayKey(nextCallDay(now, cal, true)) }))
-    } else onSave(o, base())
+    } else done(o, base())
   }
 
-  const saveAt = (o: Outcome, at: Date) => onSave(o, { ...base(), followUpAt: at.toISOString(), dm: o === 'callback' ? f.dm : true })
+  const saveAt = (o: Outcome, at: Date) => done(o, { ...base(), followUpAt: at.toISOString(), dm: o === 'callback' ? f.dm : true })
 
   const submit = () => {
     if (!open) return
@@ -188,9 +214,9 @@ export function OutcomePanel({
     }
     if (open === 'test') {
       if (!f.who.trim() || !f.to.trim()) return setF((x) => ({ ...x, err: 'Fill in who agreed and where the video goes.' }))
-      return onSave('test', { ...base(), dm: true, consent: { who: f.who.trim(), channel: f.channel, to: f.to.trim() } })
+      return done('test', { ...base(), dm: true, consent: { who: f.who.trim(), channel: f.channel, to: f.to.trim() } })
     }
-    if (open === 'dnc') onSave('dnc', { ...base(), dm: f.dm, reason: f.reason || undefined })
+    if (open === 'dnc') done('dnc', { ...base(), dm: f.dm, reason: f.reason || undefined })
   }
 
   // The latest pick and submit, for the keyboard handler.
@@ -384,12 +410,44 @@ export function OutcomePanel({
 
 /**
  * The test as a patient, after they agreed on the phone: what they agreed to, the message to send
- * in the evening from your own phone, and a button to mark it sent.
+ * in the evening from your own phone, then the Loom with what happened: their reply, the link,
+ * and a button to mark it sent. After the Loom the clinic gets LOOM_CALLS calls.
  */
 export function PatientTest({ c, settings, now, compact }: { c: Contact; settings: Settings; now: Date; compact?: boolean }) {
+  const toast = useToast()
   const [copied, setCopied] = useState(false)
+  const [reply, setReply] = useState(c.testReply ?? '')
+  const [url, setUrl] = useState(c.loomUrl ?? '')
+  const [err, setErr] = useState('')
+  useEffect(() => setReply(c.testReply ?? ''), [c.id, c.testReply])
+  useEffect(() => setUrl(c.loomUrl ?? ''), [c.id, c.loomUrl])
   const msg = scriptText('test', settings)
-  const save = (patch: Partial<Contact>) => saveOne('contacts', { ...c, ...patch })
+  const patch = (p: Partial<Contact>) => updateContact(c.id, (cur) => ({ ...cur, ...p }))
+  const ids = `pt-${compact ? 'c' : 'f'}-${c.id}`
+
+  /** Saves the link when it is one; says so when it is not. */
+  const saveUrl = () => {
+    const link = loomLink(url)
+    if (link === null) return setErr('Paste a link that starts with http:// or https://.')
+    setErr('')
+    if (link !== c.loomUrl) patch({ loomUrl: link })
+  }
+
+  const sendLoom = async () => {
+    const link = loomLink(url)
+    if (link === null) return setErr('Paste a link that starts with http:// or https://.')
+    let before: Contact | undefined
+    const saved = await updateContact(c.id, (cur) => {
+      before = cur
+      return markLoomSent(cur, settings, new Date(), { url: link, reply: reply.trim() || undefined })
+    })
+    if (saved?.followUpAt)
+      toast(`Loom sent. Call 1 of ${LOOM_CALLS}: ${fmtWhen(saved.followUpAt)}`, before && { label: 'Undo', run: () => updateContact(c.id, () => before!) })
+  }
+
+  const due = loomDue(c, now)
+  const href = c.loomUrl ? loomLink(c.loomUrl) : undefined
+
   return (
     <div className="space-y-2 text-sm">
       {compact ? (
@@ -408,12 +466,7 @@ export function PatientTest({ c, settings, now, compact }: { c: Contact; setting
       ) : (
         <p className="text-amber-800 dark:text-amber-300">No agreement saved for this clinic.</p>
       )}
-      {c.testSentAt ? (
-        <p>
-          <Check size={14} className="mr-1 inline" aria-hidden />
-          Test sent {fmtWhen(c.testSentAt, now)}. Next: the Loom with what happened.
-        </p>
-      ) : (
+      {!c.testSentAt && !c.loomAt ? (
         <>
           {!compact && <p className="text-slate-600 dark:text-slate-300">Send it in the evening, as a patient, to the clinic's own WhatsApp. Don't invent symptoms and don't book a real appointment.</p>}
           <blockquote lang="es" className="border-l-4 border-slate-300 pl-3 text-[15px] italic dark:border-slate-600">
@@ -434,15 +487,93 @@ export function PatientTest({ c, settings, now, compact }: { c: Contact; setting
             >
               {copied ? <Check size={16} aria-hidden /> : <Copy size={16} aria-hidden />} {copied ? 'Copied' : 'Copy the message'}
             </Button>
-            <Button size="sm" onClick={() => save({ testSentAt: new Date().toISOString() })}>
+            <Button size="sm" onClick={() => patch({ testSentAt: new Date().toISOString() })}>
               I sent the test message
             </Button>
           </div>
         </>
+      ) : !c.loomAt ? (
+        <>
+          <p>
+            <Check size={14} className="mr-1 inline" aria-hidden />
+            Test sent {fmtWhen(c.testSentAt!, now)}.{' '}
+            {due ? (
+              <span className="font-medium">Time for the Loom: show them what happened.</span>
+            ) : (
+              <span className="text-slate-600 dark:text-slate-300">
+                Loom from {fmtDate(loomDueAt(c)!, { weekday: 'long', day: 'numeric', month: 'short' })}, once you see whether and when they reply.
+              </span>
+            )}
+          </p>
+          <Field label="Their reply, and when">
+            <textarea
+              id={`${ids}-reply`}
+              value={reply}
+              onChange={(e) => setReply(e.target.value)}
+              onBlur={() => reply.trim() !== (c.testReply ?? '') && patch({ testReply: reply.trim() || undefined })}
+              rows={2}
+              placeholder="Replied Wednesday 9:40 with the price; no call-back offered"
+              className={cx(inputCls, 'resize-y')}
+            />
+          </Field>
+          <Field label="Loom link">
+            <input
+              id={`${ids}-url`}
+              type="url"
+              inputMode="url"
+              autoComplete="off"
+              value={url}
+              onChange={(e) => {
+                setUrl(e.target.value)
+                setErr('')
+              }}
+              onBlur={saveUrl}
+              placeholder="https://www.loom.com/share/…"
+              aria-invalid={!!err || undefined}
+              aria-describedby={err ? `${ids}-err` : undefined}
+              className={inputCls}
+            />
+          </Field>
+          {err && (
+            <p id={`${ids}-err`} role="alert" className="text-sm font-medium text-red-700 dark:text-red-400">
+              {err}
+            </p>
+          )}
+          <Button size="sm" variant={due ? 'primary' : 'secondary'} onClick={sendLoom}>
+            I sent the Loom
+          </Button>
+        </>
+      ) : (
+        <>
+          <p>
+            <Check size={14} className="mr-1 inline" aria-hidden />
+            Loom sent {fmtWhen(c.loomAt, now)}.{' '}
+            {href && (
+              <a href={href} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 font-medium text-sky-700 underline underline-offset-2 dark:text-sky-400">
+                Open the Loom <ExternalLink size={13} aria-hidden />
+              </a>
+            )}
+          </p>
+          {c.testReply && <p className="text-slate-600 dark:text-slate-300">Their reply to the test: {c.testReply}</p>}
+          {c.stage === 'loom' && (
+            <p className="text-slate-600 dark:text-slate-300">
+              {c.loomCalls ? `${c.loomCalls} of ${LOOM_CALLS} calls after the Loom unanswered. ` : ''}
+              {c.followUpAt ? `Call ${loomCallNo(c)} of ${LOOM_CALLS}: ${fmtWhen(c.followUpAt, now)}.` : ''} After {LOOM_CALLS} unanswered calls it rests {settings.pauseDays} days, then starts again as new.
+            </p>
+          )}
+        </>
       )}
-      {c.testSentAt && !compact && (
-        <button onClick={() => save({ testSentAt: undefined })} className="text-xs text-slate-500 underline underline-offset-2">
-          Not sent after all
+      {c.testSentAt && !c.loomAt && !compact && (
+        <button onClick={() => patch({ testSentAt: undefined })} className="text-xs text-slate-500 underline underline-offset-2">
+          Test not sent after all
+        </button>
+      )}
+      {c.stage === 'loom' && !c.loomCalls && !compact && (
+        <button
+          onClick={() => patch({ stage: 'test', loomAt: undefined, loomCalls: undefined, followUpAt: undefined })}
+          className="text-xs text-slate-500 underline underline-offset-2"
+        >
+          Loom not sent after all
         </button>
       )}
     </div>

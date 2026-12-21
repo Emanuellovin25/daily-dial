@@ -4,7 +4,9 @@ export type Stage =
   | 'talked'
   | 'interested'
   | 'test'
+  | 'loom'
   | 'demo'
+  | 'proposal'
   | 'paused'
   | 'won'
   | 'lost'
@@ -72,8 +74,18 @@ export interface Contact extends Base {
   consent?: Consent
   /** When the test message went out. */
   testSentAt?: string
+  /** What the clinic answered to the test message, and when. */
+  testReply?: string
+  /** Link to the Loom video with what happened (http or https only). */
+  loomUrl?: string
   /** When the Loom with the test went out. */
   loomAt?: string
+  /** Unanswered calls since the Loom (up to LOOM_CALLS). */
+  loomCalls?: number
+  /** What the deal is worth, € a month. Empty means the default in Settings. */
+  value?: number
+  /** When the clinic became a client. */
+  wonAt?: string
 }
 
 export interface CallList extends Base {
@@ -145,6 +157,8 @@ export interface Settings extends Base {
   chips: string[]
   /** On a computer, copy the next number to the clipboard after each call. */
   autoCopy: boolean
+  /** What a new client is worth, € a month, unless the clinic has its own value. */
+  dealValue: number
   /** Settings format version, for one-time upgrades. */
   v?: number
 }
@@ -167,7 +181,9 @@ export const STAGE_LABEL: Record<Stage, string> = {
   talked: 'Talked',
   interested: 'Interested',
   test: 'Test',
+  loom: 'Loom',
   demo: 'Meeting',
+  proposal: 'Proposal',
   paused: 'Paused',
   won: 'Client',
   lost: 'Lost',
@@ -196,6 +212,9 @@ export const REASONS = ['Has a receptionist for this', 'Already has an agency', 
 
 /** Outcomes where someone picked up. */
 export const CONNECTED: Outcome[] = ['gatekeeper', 'callback', 'interested', 'test', 'demo', 'not_interested', 'dnc']
+
+/** Calls a clinic gets after the Loom. After the last unanswered one it rests like a round with no answer. */
+export const LOOM_CALLS = 3
 
 /** Outcomes that need a follow-up date. */
 export const NEEDS_DATE: Outcome[] = ['callback', 'interested', 'demo']

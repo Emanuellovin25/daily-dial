@@ -1,5 +1,6 @@
-import type { SessionSlot } from '../types'
+import type { Contact, SessionSlot } from '../types'
 import { TZ, addDays, atTime, dayKey, fromKey, hhmm, weekday } from './dates'
+import { formatPhone } from './phone'
 
 const BYDAY = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA']
 
@@ -28,7 +29,8 @@ const VTIMEZONE = [
 
 const utcStamp = (d: Date) => d.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '')
 
-const esc = (s: string) => s.replace(/[\;,]/g, (m) => '\\' + m).replace(/\n/g, '\\n')
+/** Text values escape backslash, semicolon and comma, and lines become \n (RFC 5545, 3.3.11). */
+export const esc = (s: string) => s.replace(/[\\;,]/g, (m) => '\\' + m).replace(/\r?\n/g, '\\n')
 
 /** First date on or after today that falls on one of the slot's days. */
 function firstOccurrence(slot: SessionSlot, from = new Date()): Date {
@@ -70,7 +72,7 @@ export function sessionsIcs(slots: SessionSlot[], appUrl: string, holidays: stri
   return lines.join('\r\n') + '\r\n'
 }
 
-export function eventIcs(opts: { id: string; title: string; start: Date; minutes: number; description?: string }): string {
+export function eventIcs(opts: { id: string; title: string; start: Date; minutes: number; description?: string; location?: string }): string {
   const end = new Date(opts.start.getTime() + opts.minutes * 60_000)
   return [
     'BEGIN:VCALENDAR',
@@ -84,6 +86,7 @@ export function eventIcs(opts: { id: string; title: string; start: Date; minutes
     `DTEND;TZID=${TZ}:${stamp(end)}`,
     `SUMMARY:${esc(opts.title)}`,
     `DESCRIPTION:${esc(opts.description ?? '')}`,
+    ...(opts.location ? [`LOCATION:${esc(opts.location)}`] : []),
     'BEGIN:VALARM',
     'ACTION:DISPLAY',
     `DESCRIPTION:${esc(opts.title)}`,
@@ -92,6 +95,26 @@ export function eventIcs(opts: { id: string; title: string; start: Date; minutes
     'END:VEVENT',
     'END:VCALENDAR',
   ].join('\r\n') + '\r\n'
+}
+
+/** Minutes blocked in the calendar for a meeting with a clinic. */
+export const MEETING_MINUTES = 30
+
+/** The calendar file for a clinic's meeting, in Spain's time, with a reminder 15 minutes before. Null without a meeting time. */
+export function meetingIcs(c: Contact): { filename: string; content: string } | null {
+  if (c.stage !== 'demo' || !c.followUpAt) return null
+  const slug = c.company.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w]+/g, '-').replace(/^-|-$/g, '').slice(0, 30) || 'clinic'
+  return {
+    filename: `meeting-${slug}-${dayKey(c.followUpAt)}.ics`,
+    content: eventIcs({
+      id: `meeting-${c.id}-${c.followUpAt}`,
+      title: `Meeting: ${c.company}`,
+      start: new Date(c.followUpAt),
+      minutes: MEETING_MINUTES,
+      location: formatPhone(c.phone),
+      description: [c.person, formatPhone(c.phone), c.followUpNote, c.loomUrl && `Loom: ${c.loomUrl}`].filter(Boolean).join('\n'),
+    }),
+  }
 }
 
 export function download(filename: string, content: string, type = 'text/calendar') {

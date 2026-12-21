@@ -1,19 +1,20 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { CalendarPlus, ExternalLink, MapPin, Phone, Trash2 } from 'lucide-react'
-import { db, saveOne } from '../db'
+import { ExternalLink, MapPin, Phone, Trash2 } from 'lucide-react'
+import { db, updateContact } from '../db'
 import { eraseContact, logCall, undoCall, type CallDetails } from '../lib/actions'
 import { fmtWhen, fromLocalInput, toLocalInput } from '../lib/dates'
 import { calOf, halfStart } from '../lib/calendar'
 import { todayHours } from '../lib/hours'
-import { download, eventIcs } from '../lib/ics'
 import { formatPhone } from '../lib/phone'
+import { MOVE_LABEL, moveStage, type Move } from '../lib/pipeline'
 import { OUTCOME_LABEL, STAGE_LABEL, type Contact, type Outcome, type Stage } from '../types'
 import { Badge, Button, Card, Field, PageHeader, Sheet, cx, inputCls, useNow, useSettings, useToast } from '../components/ui'
-import { ContactFacts, OutcomePanel, PatientTest, STAGE_TONE, presetDates } from '../components/contact'
+import { ContactFacts, OutcomePanel, PatientTest, presetDates } from '../components/contact'
+import { MeetingSaved, PipelineCard } from '../components/pipeline'
 import { nextCallNo } from '../lib/queue'
 
-const STAGES: Stage[] = ['new', 'attempted', 'paused', 'talked', 'interested', 'test', 'demo', 'won', 'lost', 'dnc', 'invalid']
+const STAGES: Stage[] = ['new', 'attempted', 'paused', 'talked', 'interested', 'test', 'loom', 'demo', 'proposal', 'won', 'lost', 'dnc', 'invalid']
 
 export default function ContactDetail({ id }: { id: string }) {
   const now = useNow()
@@ -30,7 +31,12 @@ export default function ContactDetail({ id }: { id: string }) {
   const [when, setWhen] = useState('')
   const [followNote, setFollowNote] = useState('')
   const [confirmErase, setConfirmErase] = useState(false)
+  // A result form opened from the stage path (Test, Meeting), and the meeting just saved.
+  const [request, setRequest] = useState<{ outcome: Outcome; n: number }>()
+  const [meetingSaved, setMeetingSaved] = useState(false)
+  const logRef = useRef<HTMLElement>(null)
 
+  useEffect(() => setMeetingSaved(false), [id])
   useEffect(() => setNotes(c?.notes ?? ''), [c?.id, c?.notes])
   useEffect(() => setHook(c?.hook ?? ''), [c?.id, c?.hook])
   useEffect(() => setEmail(c?.email ?? ''), [c?.id, c?.email])
@@ -44,14 +50,25 @@ export default function ContactDetail({ id }: { id: string }) {
       </>
     )
 
-  const update = (patch: Partial<Contact>) => saveOne('contacts', { ...c, ...patch })
+  const update = (patch: Partial<Contact>) => updateContact(c.id, (cur) => ({ ...cur, ...patch }))
+  const setStage = (stage: Stage) => {
+    if (stage in MOVE_LABEL) updateContact(c.id, (cur) => moveStage(cur, stage as Move, settings))
+    else update({ stage })
+  }
   const defaultTime = halfStart(settings, 'am')
   const cal = calOf(settings)
 
   const save = async (o: Outcome, opts: CallDetails) => {
     const undo = await logCall(c, o, opts)
     setNote('')
-    toast(`Logged: ${OUTCOME_LABEL[o]}`, { label: 'Undo', run: () => undoCall(undo) })
+    setMeetingSaved(o === 'demo')
+    toast(`Logged: ${OUTCOME_LABEL[o]}`, {
+      label: 'Undo',
+      run: () => {
+        setMeetingSaved(false)
+        undoCall(undo)
+      },
+    })
   }
 
   const hoursToday = todayHours(c.hours, now)
@@ -90,7 +107,7 @@ export default function ContactDetail({ id }: { id: string }) {
             <label className="text-sm font-medium" htmlFor="stage">
               Stage
             </label>
-            <select id="stage" value={c.stage} onChange={(e) => update({ stage: e.target.value as Stage })} className={cx(inputCls, 'w-auto!')}>
+            <select id="stage" value={c.stage} onChange={(e) => setStage(e.target.value as Stage)} className={cx(inputCls, 'w-auto!')}>
               {STAGES.map((s) => (
                 <option key={s} value={s}>
                   {STAGE_LABEL[s]}
@@ -131,26 +148,6 @@ export default function ContactDetail({ id }: { id: string }) {
               </Button>
             </div>
           </div>
-          {c.stage === 'demo' && c.followUpAt && (
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() =>
-                download(
-                  `demo-${c.company.slice(0, 30).replace(/[^\w]+/g, '-')}.ics`,
-                  eventIcs({
-                    id: `demo-${c.id}-${c.followUpAt}`,
-                    title: `Demo: ${c.company}`,
-                    start: new Date(c.followUpAt!),
-                    minutes: 30,
-                    description: [c.person, formatPhone(c.phone), c.followUpNote].filter(Boolean).join('\n'),
-                  }),
-                )
-              }
-            >
-              <CalendarPlus size={16} /> Add demo to calendar
-            </Button>
-          )}
           {memberOf.length > 0 && (
             <div className="flex flex-wrap gap-1">
               {memberOf.map((l) => (
@@ -160,14 +157,25 @@ export default function ContactDetail({ id }: { id: string }) {
           )}
         </Card>
 
-        {(c.stage === 'test' || c.consent) && (
+        <PipelineCard
+          c={c}
+          settings={settings}
+          now={now}
+          onRequest={(outcome) => {
+            setRequest((r) => ({ outcome, n: (r?.n ?? 0) + 1 }))
+            requestAnimationFrame(() => logRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' }))
+          }}
+        />
+
+        {(c.stage === 'test' || c.stage === 'loom' || c.consent) && (
           <Card className="p-4">
             <PatientTest c={c} settings={settings} now={now} />
           </Card>
         )}
 
-        <section className="px-1">
-          <OutcomePanel contact={c} settings={settings} onSave={save} note={note} setNote={setNote} heading="Log a call" />
+        <section ref={logRef} className="scroll-mt-20 space-y-3 px-1">
+          {meetingSaved && <MeetingSaved c={c} now={now} onClose={() => setMeetingSaved(false)} />}
+          <OutcomePanel contact={c} settings={settings} onSave={save} note={note} setNote={setNote} heading="Log a call" request={request} />
         </section>
 
         <Card className="space-y-3 p-4">

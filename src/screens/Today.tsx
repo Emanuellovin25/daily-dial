@@ -8,7 +8,7 @@ import { calOf, callDayLabel, isCallDay, isHoliday, nextCallDay } from '../lib/c
 import { nextSession } from '../lib/ics'
 import { fitNote, tryFitsNow, type Limits } from '../lib/queue'
 import { streak } from '../lib/stats'
-import { CONNECTED, type Plan, type Settings } from '../types'
+import { CONNECTED, LOOM_CALLS, type Contact, type Plan, type Settings } from '../types'
 import { Button, Card, Empty, PageHeader, ProgressRing, cx, go, useNow, useSettings, useToast } from '../components/ui'
 import { ContactRow, PatientTest } from '../components/contact'
 
@@ -27,11 +27,6 @@ export default function Today() {
   const lists = useLiveQuery(() => db.lists.toArray().then((l) => l.filter((x) => !x.deleted)), [])
   const recentCalls = useLiveQuery(
     () => db.calls.where('at').above(new Date(Date.now() - 400 * 86400_000).toISOString()).toArray(),
-    [],
-  )
-
-  const tests = useLiveQuery(
-    () => db.contacts.where('stage').equals('test').filter((c) => !c.deleted && !c.testSentAt).toArray(),
     [],
   )
 
@@ -64,6 +59,7 @@ export default function Today() {
 
   const queue = data?.queue ?? []
   const follow = queue.filter((q) => q.kind === 'followup')
+  const afterLoom = queue.filter((q) => q.kind === 'loom')
   const retry = queue.filter((q) => q.kind === 'retry')
   const retryNow = retry.filter((q) => tryFitsNow(q.contact, now))
   const retryLater = retry.filter((q) => !tryFitsNow(q.contact, now))
@@ -164,20 +160,23 @@ export default function Today() {
         ) : (
           <>
             <Section title="Follow-ups" items={follow} now={now} hint="Promised call-backs. These come first." />
-            {!!tests?.length && (
-              <section>
-                <div className="mb-2 flex items-baseline justify-between px-1">
-                  <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Tests to send · {tests.length}</h2>
-                  <span className="text-xs text-slate-500">In the evening, as a patient</span>
-                </div>
-                <Card className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {tests.map((c) => (
-                    <div key={c.id} className="p-4">
-                      <PatientTest c={c} settings={settings} now={now} compact />
-                    </div>
-                  ))}
-                </Card>
-              </section>
+            <Section title="After the Loom" items={afterLoom} now={now} hint={`${LOOM_CALLS} calls, then a pause`} />
+            <TestList title="Tests to send" hint="In the evening, as a patient" items={data.tests} settings={settings} now={now} />
+            <TestList
+              title="Looms to send"
+              hint="Two days after the test"
+              items={data.looms}
+              settings={settings}
+              now={now}
+              footer={
+                data.loomsLater.length > 0 &&
+                `${data.loomsLater.length} more ${data.loomsLater.length === 1 ? 'test waits' : 'tests wait'} for the clinic's reply before the Loom.`
+              }
+            />
+            {!data.looms.length && data.loomsLater.length > 0 && (
+              <p className="px-1 text-sm text-slate-500">
+                {data.loomsLater.length} {data.loomsLater.length === 1 ? 'test waits' : 'tests wait'} for the clinic's reply before the Loom.
+              </p>
             )}
             <Section title={`Tries · ${am ? 'morning' : 'afternoon'}`} items={retryNow} now={now} rounds={settings.maxAttempts} hint="No answer yet" />
             <Section title="New" items={fresh} now={now} hint={`Call 1 of ${settings.maxAttempts}`} />
@@ -217,6 +216,29 @@ export default function Today() {
         )}
       </div>
     </>
+  )
+}
+
+/** Tests to send, or Looms to send: each one inline, so it can be done right here. */
+function TestList({ title, hint, items, settings, now, footer }: { title: string; hint: string; items: Contact[]; settings: Settings; now: Date; footer?: string | false }) {
+  if (!items.length) return null
+  return (
+    <section>
+      <div className="mb-2 flex items-baseline justify-between px-1">
+        <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+          {title} · {items.length}
+        </h2>
+        <span className="text-xs text-slate-500">{hint}</span>
+      </div>
+      <Card className="divide-y divide-slate-100 dark:divide-slate-800">
+        {items.map((c) => (
+          <div key={c.id} className="p-4">
+            <PatientTest c={c} settings={settings} now={now} compact />
+          </div>
+        ))}
+      </Card>
+      {footer && <p className="mt-2 px-1 text-sm text-slate-500">{footer}</p>}
+    </section>
   )
 }
 

@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react'
-import { BarChart3, Home, List, Settings as Cog, Users } from 'lucide-react'
+import { BarChart3, Home, Kanban, List, Settings as Cog, Users } from 'lucide-react'
 import { cx } from './components/ui'
 import Today from './screens/Today'
 import Session from './screens/Session'
 import Contacts from './screens/Contacts'
 import ContactDetail from './screens/ContactDetail'
+import Pipeline from './screens/Pipeline'
 import Lists from './screens/Lists'
 import Import from './screens/Import'
 import Stats from './screens/Stats'
@@ -25,6 +26,7 @@ function useRoute() {
 
 const TABS = [
   { path: '', label: 'Today', icon: Home },
+  { path: 'pipeline', label: 'Pipeline', icon: Kanban },
   { path: 'contacts', label: 'Contacts', icon: Users },
   { path: 'lists', label: 'Lists', icon: List },
   { path: 'stats', label: 'Stats', icon: BarChart3 },
@@ -43,6 +45,9 @@ export default function App() {
       break
     case 'contact':
       screen = <ContactDetail id={arg} />
+      break
+    case 'pipeline':
+      screen = <Pipeline />
       break
     case 'lists':
       screen = <Lists />

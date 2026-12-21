@@ -4,6 +4,7 @@ import { dayKey, iso, startOfDay, uid } from './dates'
 import { calOf, isCallDay } from './calendar'
 import type { ParsedRow } from './importer'
 import { ready } from './migrate'
+import { loomDue, waitsForLoom } from './pipeline'
 import {
   applyOutcome,
   calledToday,
@@ -113,7 +114,14 @@ export interface TodayData {
   plan: Plan
   limits: Limits
   followUps: Contact[]
+  /** Follow-ups first (promised calls and the calls after the Loom), then tries and new contacts. */
   queue: QueueItem[]
+  /** Clinics that agreed to the test; the message is not sent yet. */
+  tests: Contact[]
+  /** Tests sent long enough ago: the Loom is due. */
+  looms: Contact[]
+  /** Tests sent, Loom not due yet. */
+  loomsLater: Contact[]
   done: Contact[]
   /** Calls made today. */
   calls: number
@@ -128,7 +136,7 @@ export async function loadToday(now = new Date()): Promise<TodayData | null> {
   const planned = (await db.contacts.bulkGet(plan.contactIds)).filter((c): c is Contact => !!c && !c.deleted)
   const followIds = new Set(followUps.map((c) => c.id))
   const queue: QueueItem[] = [
-    ...followUps.map((c) => ({ contact: c, kind: 'followup' as const })),
+    ...followUps.map((c) => ({ contact: c, kind: c.stage === 'loom' ? ('loom' as const) : ('followup' as const) })),
     ...planned
       .filter((c) => !followIds.has(c.id) && !calledToday(c, now) && isOpen(c))
       .map((c) => ({ contact: c, kind: c.stage === 'new' || c.stage === 'paused' ? ('new' as const) : ('retry' as const) })),
@@ -136,7 +144,20 @@ export async function loadToday(now = new Date()): Promise<TodayData | null> {
   const todayCalls = (await db.calls.where('at').aboveOrEqual(startOfDay(now).toISOString()).toArray()).filter((c) => !c.deleted)
   const doneIds = [...new Set(todayCalls.map((c) => c.contactId))]
   const done = (await db.contacts.bulkGet(doneIds)).filter((c): c is Contact => !!c && !c.deleted)
-  return { plan, limits: limitsFor(await getSettings(), plan), followUps, queue, done, calls: todayCalls.length }
+  const testing = (await db.contacts.where('stage').equals('test').toArray()).filter((c) => !c.deleted)
+  const byConsent = (a: Contact, b: Contact) => (a.consent?.at ?? a.createdAt).localeCompare(b.consent?.at ?? b.createdAt)
+  const bySent = (a: Contact, b: Contact) => (a.testSentAt ?? '').localeCompare(b.testSentAt ?? '')
+  return {
+    plan,
+    limits: limitsFor(await getSettings(), plan),
+    followUps,
+    queue,
+    tests: testing.filter((c) => !c.testSentAt).sort(byConsent),
+    looms: testing.filter((c) => loomDue(c, now)).sort(bySent),
+    loomsLater: testing.filter((c) => waitsForLoom(c) && !loomDue(c, now)).sort(bySent),
+    done,
+    calls: todayCalls.length,
+  }
 }
 
 /** What the call screen collects besides the result. */

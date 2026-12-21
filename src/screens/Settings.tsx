@@ -71,6 +71,7 @@ export default function Settings() {
             )}
             <Num label="Calls per round" hint="Unanswered calls before a pause" value={s.maxAttempts} min={1} max={10} onChange={(n) => update({ maxAttempts: n })} />
             <Num label="Pause after a round" hint="Days before a new round starts" value={s.pauseDays} min={7} max={365} step={10} onChange={(n) => update({ pauseDays: n })} />
+            <Num label="Value of a client" hint="€ a month, for the pipeline. Each clinic can have its own." value={s.dealValue} min={0} max={100000} step={100} onChange={(n) => update({ dealValue: n })} />
             <div className="flex items-center justify-between gap-4 px-4 py-3">
               <label htmlFor="order" className="text-[15px] font-medium">
                 Pick new contacts
