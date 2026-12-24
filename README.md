@@ -5,11 +5,11 @@ A personal cold-call planner that installs on your phone (PWA). You import your 
 ## What it does
 
 - **Today**: follow-ups due, tries for this morning or afternoon, new contacts, progress ring and streak. Change today's calls and new contacts with − and +, for today only or for every day.
-- **Session mode**: one contact at a time, big Call button, script, one-tap outcomes, undo, skip. Places that are closed right now (from the opening hours in your file) are moved to the end.
+- **Session mode**: one contact at a time, big Call button, script, one-tap outcomes, undo, skip. Each result button says where the contact goes; tapping it saves the call, moves the contact in the pipeline and brings up the next one. A call-back that comes due goes next. Places that are closed right now (from the opening hours in your file) are moved to the end.
 - **Follow-ups**: Call back / Gatekeeper / Interested / Meeting ask for a date (presets or exact time). No answer moves the contact along its round (see below).
-- **Lists**: import CSV or Excel (several files at once), automatic column matching (EN/ES/RO titles), phone numbers normalised to +34…, duplicates merged across lists. Pause a list or pick which lists feed today's new contacts. A script per list.
+- **Lists**: import CSV or Excel (`.xlsx`), several files at once. Every sheet with leads is found and ticked; summaries, repeated sheets and removed leads are not. Columns are matched by title (EN/ES/RO), second numbers are kept, numbers are normalised to +34…, and numbers that are not Spanish and have no country code are left out and counted. Duplicates are merged across lists, and a business that refused stays blocked under all its numbers. Each list is for **Clinics**, **Contractors** or **Partners** (guessed, and editable), which decides the call script and the default deal value. Export a Numbers file to Excel first. Pause a list or pick which lists feed today's new contacts. A script per list.
 - **Sessions in your calendar**: downloads an `.ics` with repeating events and a 10-minute reminder.
-- **Pipeline**: open deals by stage (Interested, Test, Loom, Meeting, Proposal, Client) with counts and € a month per stage. Each deal is worth 2,497 € a month unless the clinic has its own value.
+- **Pipeline**: who you are trying to reach, then open deals by stage (Interested, Test, Loom, Meeting, Proposal, Client) with counts and € a month per stage. Each deal is worth 2,497 € a month unless Settings has another value for its kind of list or the contact has its own.
 - **Stats**: calls per day vs target, answer rate, meetings, outcomes, pipeline.
 - **Data**: CSV export, JSON backup and restore, erase a contact (GDPR request), erase everything.
 - Works offline. Sync between phone and laptop through Supabase (optional).
@@ -26,14 +26,14 @@ A personal cold-call planner that installs on your phone (PWA). You import your 
 
 ## On the call
 
-- **Script for the step**: the call screen shows the Spanish opener for where the clinic is (first call, next call of the round, a promised call-back, after the Loom), then the question for the person who decides, led by the clinic's **opening detail** (a real detail from their website or ads; import it with a column named *Opening detail*, *Hook* or *Gancho*). Edit the wording in Settings → Scripts. Add your name and company in Settings → On the call.
+- **Script for the step**: the call screen shows the Spanish opener for where the clinic is (first call, next call of the round, a promised call-back, after the Loom), then the question for the person who decides, led by the clinic's **opening detail** (a real detail from their website or ads; import it with a column named *Opening detail*, *Hook* or *Gancho*). Edit the wording in Settings → Scripts, separately for clinics, contractors and partners. Add your name and company in Settings → On the call.
 - **Last note on top**, then the last calls. **Quick notes** add common facts with a tap (edit them in Settings).
 - **Seven results**: No answer, Reception only (both count as a call of the round), Call back, Accepts the test, Meeting set, Refused, Wrong number. Call back and Meeting set offer one-tap times on the next calling days.
 - **Test as a patient**: *Accepts the test* asks who agreed and where the video goes, and saves it with the date and time. The test then shows on Today until you mark the message sent.
 - **The Loom**: two days after the test message the clinic moves to *Looms to send* on Today (sooner from its page if you like). Write what they replied and when, paste the Loom link (only `http` and `https` links are kept) and tap *I sent the Loom*. Today then shows the clinic under *After the Loom*.
 - **Meetings**: after *Meeting set*, on the call screen or the clinic's page, a banner offers *Add to calendar*: a `.ics` file in Spain's time with the clinic's phone, a 15-minute reminder and the Loom link. The clinic's page keeps the button while the meeting is ahead. The call screen shows what to ask in the meeting (totals only, never lists of patients) and the next step: *Wants the proposal*, *Became a client* or *Didn't sign*.
 - **Stage and value on each clinic**: the clinic's page shows its pipeline stage; tap a stage to move it (Test and Meeting open the call result, since they need consent or a time). Each move is noted with its date at the top of the notes and can be undone. The value field takes 2497, 2.497 or 2,497; empty means the default from Settings.
-- **On the phone**: tap the number to call; when you come back to the app, the results are highlighted.
+- **On the phone**: tap the number to call; when you come back to the app, the results are highlighted. If the phone closed the app during the call, it opens again on the same contact with your note kept (for up to three hours, the same day).
 - **On a computer**: Alt+1–7 (⌥ on a Mac) picks a result, Ctrl/⌘+Enter saves a form, Alt+C copies the number, Alt+S skips, Alt+0 undoes. After each call the next number is copied, ready to paste into a softphone (turn this off in Settings).
 
 ## Run locally

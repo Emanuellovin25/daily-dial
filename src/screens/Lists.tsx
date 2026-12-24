@@ -2,8 +2,9 @@ import { useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { Upload } from 'lucide-react'
 import { db, saveOne } from '../db'
-import { activeListIds, deleteList, ensurePlan } from '../lib/actions'
-import { CLOSED_STAGES, type CallList } from '../types'
+import { activeListIds, deleteList, ensurePlan, setListKind } from '../lib/actions'
+import { KINDS } from '../lib/importer'
+import { CLOSED_STAGES, KIND_LABEL, type CallList, type ListKind } from '../types'
 import { Button, Card, Empty, Field, PageHeader, Sheet, cx, go, inputCls, useToast } from '../components/ui'
 
 export default function Lists() {
@@ -57,7 +58,7 @@ export default function Lists() {
                 <div className="min-w-0">
                   <h2 className="truncate font-semibold">{l.name}</h2>
                   <p className="text-sm text-slate-500">
-                    {s.total.toLocaleString('en-GB')} contacts · {s.fresh.toLocaleString('en-GB')} not called yet
+                    {KIND_LABEL[l.kind ?? 'clinic']} · {s.total.toLocaleString('en-GB')} contacts · {s.fresh.toLocaleString('en-GB')} not called yet
                   </p>
                 </div>
                 <label className="flex shrink-0 items-center gap-2 text-sm">
@@ -79,7 +80,7 @@ export default function Lists() {
                   {l.script ? 'Edit script' : 'Add script'}
                 </Button>
                 <Button size="sm" variant="ghost" onClick={() => setEditing({ ...l })}>
-                  Rename
+                  Edit
                 </Button>
                 <Button size="sm" variant="ghost" className="ml-auto text-red-700 dark:text-red-400" onClick={() => setConfirmDelete(l)}>
                   Delete
@@ -96,6 +97,15 @@ export default function Lists() {
             <Field label="Name">
               <input value={editing.name} onChange={(e) => setEditing({ ...editing, name: e.target.value })} className={inputCls} />
             </Field>
+            <Field label="Who is in it" hint="Decides the call script and the default value of a deal.">
+              <select value={editing.kind ?? 'clinic'} onChange={(e) => setEditing({ ...editing, kind: e.target.value as ListKind })} className={inputCls}>
+                {KINDS.map((k) => (
+                  <option key={k} value={k}>
+                    {KIND_LABEL[k]}
+                  </option>
+                ))}
+              </select>
+            </Field>
             <Field label="Script for this list" hint="Shown during calls to contacts in this list. Your opener, the 2–3 questions, the ask.">
               <textarea
                 value={editing.script ?? ''}
@@ -108,7 +118,10 @@ export default function Lists() {
             <Button
               className="w-full"
               onClick={async () => {
+                const before = lists?.find((l) => l.id === editing.id)?.kind ?? 'clinic'
+                const kind = editing.kind ?? 'clinic'
                 await saveOne('lists', editing)
+                if (kind !== before) await setListKind(editing.id, kind)
                 setEditing(null)
               }}
             >

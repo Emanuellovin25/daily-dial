@@ -5,12 +5,14 @@ import { db, save, updateSettings } from '../db'
 import { ensurePlan } from '../lib/actions'
 import { addDays, dayKey, fmtDate, fmtDay, fromKey, iso, uid, weekday } from '../lib/dates'
 import { calOf } from '../lib/calendar'
+import { parseValue } from '../lib/pipeline'
 import { fitNote } from '../lib/queue'
-import { DEFAULT_SCRIPTS, SCRIPT_KEYS, SCRIPT_NAME } from '../lib/scripts'
+import { SCRIPT_KEYS, SCRIPT_NAME, baseScript, ownScripts } from '../lib/scripts'
+import { KINDS as LIST_KINDS } from '../lib/importer'
 import { download, sessionsIcs } from '../lib/ics'
 import { upgradeLocal } from '../lib/migrate'
 import { currentEmail, getSyncState, sendCode, signOut, subscribeSync, syncConfigured, syncNow, verifyCode } from '../lib/sync'
-import { STAGE_LABEL, type Kind, type NewOrder, type ScriptKey, type SessionSlot, type Settings as S } from '../types'
+import { KIND_LABEL, STAGE_LABEL, type Kind, type ListKind, type NewOrder, type ScriptKey, type SessionSlot, type Settings as S } from '../types'
 import { Button, Card, Field, PageHeader, Sheet, cx, inputCls, useSettings, useToast } from '../components/ui'
 
 const DAY_LETTERS = ['S', 'M', 'T', 'W', 'T', 'F', 'S']
@@ -52,6 +54,7 @@ export default function Settings() {
   const s = useSettings()
   const toast = useToast()
   const [eraseAll, setEraseAll] = useState(false)
+  const [kind, setKind] = useState<ListKind>('clinic')
 
   const update = (patch: Partial<S>) => updateSettings(patch)
 
@@ -71,7 +74,7 @@ export default function Settings() {
             )}
             <Num label="Calls per round" hint="Unanswered calls before a pause" value={s.maxAttempts} min={1} max={10} onChange={(n) => update({ maxAttempts: n })} />
             <Num label="Pause after a round" hint="Days before a new round starts" value={s.pauseDays} min={7} max={365} step={10} onChange={(n) => update({ pauseDays: n })} />
-            <Num label="Value of a client" hint="€ a month, for the pipeline. Each clinic can have its own." value={s.dealValue} min={0} max={100000} step={100} onChange={(n) => update({ dealValue: n })} />
+            <Num label="Value of a client" hint="€ a month, for the pipeline. Each contact can have its own." value={s.dealValue} min={0} max={100000} step={100} onChange={(n) => update({ dealValue: n })} />
             <div className="flex items-center justify-between gap-4 px-4 py-3">
               <label htmlFor="order" className="text-[15px] font-medium">
                 Pick new contacts
@@ -176,16 +179,57 @@ export default function Settings() {
 
         <section>
           <h2 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-slate-500">Scripts</h2>
+          <div className="mb-2 flex gap-2" role="group" aria-label="Scripts for">
+            {LIST_KINDS.map((k) => (
+              <button
+                key={k}
+                aria-pressed={kind === k}
+                onClick={() => setKind(k)}
+                className={cx(
+                  'min-h-11 flex-1 rounded-xl px-3 text-sm font-medium ring-1',
+                  kind === k ? 'bg-slate-900 text-white ring-slate-900 dark:bg-white dark:text-slate-900 dark:ring-white' : 'bg-white ring-slate-300 dark:bg-slate-900 dark:ring-slate-700',
+                )}
+              >
+                {KIND_LABEL[k]}
+              </button>
+            ))}
+          </div>
           <Card className="divide-y divide-slate-100 dark:divide-slate-800">
+            {kind !== 'clinic' && (
+              <div className="grid grid-cols-2 gap-3 p-4">
+                <TextSetting key={`co-${kind}`} label="Company said" value={s.companyBy?.[kind] ?? ''} placeholder={s.company || 'Same as above'} onSave={(v) => update({ companyBy: { ...s.companyBy, [kind]: v || undefined } })} />
+                <TextSetting
+                  key={`deal-${kind}`}
+                  label="Client value, € a month"
+                  value={s.dealValueBy?.[kind] === undefined ? '' : String(s.dealValueBy[kind])}
+                  placeholder={String(s.dealValue)}
+                  inputMode="numeric"
+                  onSave={(v) => {
+                    const n = parseValue(v)
+                    if (n === null) toast('Write a sum in euros, like 649.')
+                    else update({ dealValueBy: { ...s.dealValueBy, [kind]: n } })
+                  }}
+                />
+              </div>
+            )}
             {SCRIPT_KEYS.map((k) => (
-              <ScriptSetting key={k} k={k} value={s.scripts?.[k] ?? ''} onSave={(v) => update({ scripts: { ...s.scripts, [k]: v || undefined } })} />
+              <ScriptSetting
+                key={`${kind}-${k}`}
+                k={k}
+                base={baseScript(k, kind)}
+                value={ownScripts(s, kind)[k] ?? ''}
+                onSave={(v) => {
+                  const own = { ...ownScripts(s, kind), [k]: v || undefined }
+                  update(kind === 'clinic' ? { scripts: own } : { scriptsBy: { ...s.scriptsBy, [kind]: own } })
+                }}
+              />
             ))}
             <div className="p-4">
               <ScriptField value={s.opener ?? ''} onSave={(opener) => update({ opener })} />
             </div>
           </Card>
           <p className="mt-1.5 px-1 text-xs text-slate-500">
-            The call screen picks the opener for where the clinic is: first call, next call of the round, a promised call-back, or after the Loom. Words in braces are filled in: {'{me}'}, {'{company}'}, {'{person}'}, {'{last}'}, {'{day1}'}, {'{day2}'}, {'{loom}'}.
+            The call screen picks the opener for where the contact is: first call, next call of the round, a promised call-back, or after the Loom. Words in braces are filled in: {'{me}'}, {'{company}'}, {'{person}'}, {'{last}'}, {'{day1}'}, {'{day2}'}, {'{loom}'}.
           </p>
         </section>
 
@@ -252,19 +296,18 @@ export default function Settings() {
   )
 }
 
-function TextSetting({ label, value, onSave }: { label: string; value: string; onSave: (s: string) => void }) {
+function TextSetting({ label, value, placeholder, inputMode, onSave }: { label: string; value: string; placeholder?: string; inputMode?: 'numeric'; onSave: (s: string) => void }) {
   const [v, setV] = useState(value)
   useEffect(() => setV(value), [value])
   return (
     <Field label={label}>
-      <input value={v} onChange={(e) => setV(e.target.value)} onBlur={() => v.trim() !== value && onSave(v.trim())} className={inputCls} />
+      <input value={v} placeholder={placeholder} inputMode={inputMode} onChange={(e) => setV(e.target.value)} onBlur={() => v.trim() !== value && onSave(v.trim())} className={inputCls} />
     </Field>
   )
 }
 
 /** One script, in Spanish. Empty means the built-in text. */
-function ScriptSetting({ k, value, onSave }: { k: ScriptKey; value: string; onSave: (s: string) => void }) {
-  const base = DEFAULT_SCRIPTS[k]
+function ScriptSetting({ k, base, value, onSave }: { k: ScriptKey; base: string; value: string; onSave: (s: string) => void }) {
   const shown = value.trim() || base
   const [v, setV] = useState(shown)
   useEffect(() => setV(shown), [shown])
@@ -420,6 +463,7 @@ async function exportCsv() {
       Company: c.company,
       Person: c.person ?? '',
       Phone: c.phone,
+      'Other phones': (c.phones ?? []).join('; '),
       Email: c.email ?? '',
       Website: c.website ?? '',
       Area: c.area ?? '',
@@ -433,7 +477,7 @@ async function exportCsv() {
       Lists: c.listIds.map((l) => names.get(l) ?? '').join('; '),
     }))
   // Leading = + - @ would run as formulas in Excel; prefix them.
-  const safe = rows.map((r) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, typeof v === 'string' && /^[=+\-@]/.test(v) && k !== 'Phone' ? `'${v}` : v])))
+  const safe = rows.map((r) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, typeof v === 'string' && /^[=+\-@]/.test(v) && k !== 'Phone' && k !== 'Other phones' ? `'${v}` : v])))
   download(`daily-dial-contacts-${new Date().toISOString().slice(0, 10)}.csv`, '﻿' + Papa.unparse(safe), 'text/csv')
 }
 

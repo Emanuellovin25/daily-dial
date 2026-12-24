@@ -69,6 +69,31 @@ async function push(uid: string) {
   }
 }
 
+export interface RemoteRow {
+  kind: string
+  id: string
+  data: unknown
+  updated_at: string
+}
+
+/**
+ * Stores the rows that are newer than this device's own. A row changed here later than there stays,
+ * and is pushed next; a row that lost to a newer one leaves the outbox, so an old copy that waited
+ * offline can't overwrite a call saved on the other device.
+ */
+export async function applyRemote(rows: RemoteRow[]) {
+  const byKind = new Map<Kind, RemoteRow[]>()
+  for (const r of rows) byKind.set(r.kind as Kind, [...(byKind.get(r.kind as Kind) ?? []), r])
+  for (const [kind, all] of byKind) {
+    const local = await db.table(kind).bulkGet(all.map((r) => r.id))
+    const newer = all.filter((r, i) => !local[i] || String(r.updated_at) > String(local[i].updatedAt))
+    if (!newer.length) continue
+    // Remote rows are written straight to the tables, not through save(), so they are not pushed back.
+    await db.table(kind).bulkPut(await upgradeRows(kind, newer.map((r) => r.data as Record<string, unknown>)))
+    await db.outbox.bulkDelete(newer.map((r) => `${kind}:${r.id}`))
+  }
+}
+
 async function pull() {
   let cursor = Number((await db.meta.get('pullSeq'))?.value ?? 0)
   for (;;) {
@@ -80,16 +105,7 @@ async function pull() {
       .limit(PAGE)
     if (error) throw error
     if (!data?.length) break
-    const byKind = new Map<Kind, Record<string, unknown>[]>()
-    for (const row of data) {
-      const kind = row.kind as Kind
-      const local = await db.table(kind).get(row.id)
-      if (!local || String(row.updated_at) >= String(local.updatedAt)) {
-        byKind.set(kind, [...(byKind.get(kind) ?? []), row.data as Record<string, unknown>])
-      }
-    }
-    // Remote rows are written straight to the tables, not through save(), so they are not pushed back.
-    for (const [kind, rows] of byKind) await db.table(kind).bulkPut(await upgradeRows(kind, rows))
+    await applyRemote(data as RemoteRow[])
     cursor = Number(data[data.length - 1].seq)
     await db.meta.put({ key: 'pullSeq', value: cursor })
     if (data.length < PAGE) break
@@ -114,8 +130,9 @@ export function syncNow(): Promise<void> {
       }
       if (!navigator.onLine) return
       emit({ status: 'syncing', error: undefined })
-      await push(uid)
+      // First what the other device did, then this one's changes on top.
       await pull()
+      await push(uid)
       emit({ status: 'idle', lastAt: new Date().toISOString(), pending: await db.outbox.count() })
     } catch (e) {
       emit({ status: 'error', error: e instanceof Error ? e.message : String((e as { message?: string })?.message ?? e) })

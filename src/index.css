@@ -15,6 +15,11 @@ body { @apply bg-slate-100 text-slate-900 antialiased dark:bg-slate-950 dark:tex
 
 :focus-visible { outline: 2px solid var(--color-emerald-500); outline-offset: 2px; }
 
+/* iPhone zooms the page into any field with smaller text, and stays zoomed. */
+@media (pointer: coarse) {
+  input:not([type='checkbox']):not([type='radio']), select, textarea { font-size: 16px !important; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }

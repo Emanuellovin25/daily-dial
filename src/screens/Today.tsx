@@ -161,7 +161,7 @@ export default function Today() {
           <>
             <Section title="Follow-ups" items={follow} now={now} hint="Promised call-backs. These come first." />
             <Section title="After the Loom" items={afterLoom} now={now} hint={`${LOOM_CALLS} calls, then a pause`} />
-            <TestList title="Tests to send" hint="In the evening, as a patient" items={data.tests} settings={settings} now={now} />
+            <TestList title="Tests to send" hint="In the evening" items={data.tests} settings={settings} now={now} />
             <TestList
               title="Looms to send"
               hint="Two days after the test"

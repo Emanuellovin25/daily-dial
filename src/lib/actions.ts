@@ -1,6 +1,6 @@
 import { db, getSettings, save, saveOne } from '../db'
-import type { Call, CallList, Consent, Contact, Outcome, Plan } from '../types'
-import { dayKey, iso, startOfDay, uid } from './dates'
+import type { Call, CallList, Consent, Contact, ListKind, Outcome, Plan } from '../types'
+import { dayKey, fmtDate, iso, startOfDay, uid } from './dates'
 import { calOf, isCallDay } from './calendar'
 import type { ParsedRow } from './importer'
 import { ready } from './migrate'
@@ -215,19 +215,38 @@ export async function undoCall(u: Undo, sessionId?: string) {
   }
 }
 
-export async function importRows(listName: string, source: string, rows: ParsedRow[]) {
-  const list: CallList = { id: uid(), updatedAt: iso(), name: listName, source, active: true, createdAt: iso() }
-  const existing = await db.contacts.where('phone').anyOf(rows.map((r) => r.phone)).toArray()
+/** "Reformas", or "Reformas · 24 Dec" when there is already a list with that name. */
+export function freeListName(name: string, taken: string[], now = new Date()): string {
+  if (!taken.includes(name)) return name
+  const dated = `${name} · ${fmtDate(now, { day: 'numeric', month: 'short' })}`
+  let out = dated
+  for (let i = 2; taken.includes(out); i++) out = `${dated} (${i})`
+  return out
+}
+
+export async function importRows(listName: string, source: string, rows: ParsedRow[], kind: ListKind = 'clinic') {
+  const list: CallList = { id: uid(), updatedAt: iso(), name: listName, source, kind, active: true, createdAt: iso() }
+  // Looking up thousands of numbers one by one is slower than reading the whole table once.
+  const existing = rows.length > 500 ? await db.contacts.toArray() : await db.contacts.where('phone').anyOf(rows.map((r) => r.phone)).toArray()
   const byPhone = new Map(existing.filter((c) => !c.deleted).map((c) => [c.phone, c]))
+  // Every number of a business that asked not to be called, so it can't come back under its second number.
+  const blocked = new Map<string, Contact>()
+  for (const c of await db.contacts.where('stage').equals('dnc').toArray()) if (!c.deleted) for (const p of [c.phone, ...(c.phones ?? [])]) blocked.set(p, c)
   const out = new Map<string, Contact>()
   let merged = 0
   let dupesInFile = 0
-  rows.forEach((r, i) => {
-    const prev = out.get(r.phone) ?? byPhone.get(r.phone)
+  let refused = 0
+  rows.forEach((row, i) => {
+    const no = [row.phone, ...(row.phones ?? [])].map((p) => blocked.get(p)).find(Boolean)
+    const r = no ? { ...row, phone: no.phone } : row
+    const prev = out.get(r.phone) ?? byPhone.get(r.phone) ?? no
     if (prev) {
       if (out.has(r.phone)) dupesInFile++
+      else if (no) refused++
       else merged++
       const c: Contact = { ...prev, listIds: [...new Set([...prev.listIds, list.id])] }
+      const phones = [...new Set([...(prev.phones ?? []), row.phone, ...(row.phones ?? [])])].filter((p) => p !== prev.phone)
+      if (phones.length) c.phones = phones
       // Fill gaps only; never overwrite what is already there.
       for (const k of ['person', 'email', 'hook', 'website', 'area', 'address', 'rating', 'reviews', 'hours', 'tier'] as const) {
         if (c[k] === undefined && r[k] !== undefined) (c as unknown as Record<string, unknown>)[k] = r[k]
@@ -241,6 +260,8 @@ export async function importRows(listName: string, source: string, rows: ParsedR
       updatedAt: iso(),
       createdAt: iso(),
       phone: r.phone,
+      phones: r.phones,
+      kind,
       company: r.company,
       person: r.person,
       email: r.email,
@@ -266,7 +287,20 @@ export async function importRows(listName: string, source: string, rows: ParsedR
   const all = [...out.values()]
   for (let i = 0; i < all.length; i += 2000) await save('contacts', all.slice(i, i + 2000))
   await ensurePlan(new Date(), { listFilter: await activeListIds() })
-  return { list, added: all.length - merged, merged, dupesInFile }
+  return { list, added: all.length - merged - refused, merged, dupesInFile, refused }
+}
+
+/** Changes who a list is for, and with it the scripts and default deal value of its contacts. */
+export async function setListKind(listId: string, kind: ListKind) {
+  const list = await db.lists.get(listId)
+  if (!list) return
+  await saveOne('lists', { ...list, kind })
+  const members = await db.contacts.where('listIds').equals(listId).filter((c) => !c.deleted && c.kind !== kind).toArray()
+  for (let i = 0; i < members.length; i += 2000)
+    await save(
+      'contacts',
+      members.slice(i, i + 2000).map((c) => ({ ...c, kind })),
+    )
 }
 
 /** Removes a list. Contacts only in this list and never called are erased; the rest just leave the list. */

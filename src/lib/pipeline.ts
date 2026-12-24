@@ -1,4 +1,4 @@
-import { LOOM_CALLS, type Contact, type Settings, type Stage } from '../types'
+import { LOOM_CALLS, STAGE_LABEL, type Contact, type ListKind, type Settings, type Stage } from '../types'
 import { addDays, fmtDate, fmtWhen, startOfDay } from './dates'
 import { addCallDays, atCallTime, calOf, nextCallDay } from './calendar'
 import { safeUrl } from './importer'
@@ -9,7 +9,7 @@ import { safeUrl } from './importer'
  */
 export const PIPELINE = [
   { stage: 'interested', label: 'Interested', hint: 'Asked for a call-back or said they are interested' },
-  { stage: 'test', label: 'Test', hint: 'Agreed to the test as a patient' },
+  { stage: 'test', label: 'Test', hint: 'Agreed to the test' },
   { stage: 'loom', label: 'Loom', hint: 'Has the video; calls follow' },
   { stage: 'demo', label: 'Meeting', hint: 'Has a day and time' },
   { stage: 'proposal', label: 'Proposal', hint: 'Has the pilot on the table' },
@@ -31,8 +31,20 @@ export function pipeStage(c: Contact): PipeStage | null {
   return PIPELINE.some((p) => p.stage === c.stage) ? (c.stage as PipeStage) : null
 }
 
+type Deals = Pick<Settings, 'dealValue' | 'dealValueBy'>
+
+/** The default value of a deal for this kind of contact, from Settings. */
+export const defaultDeal = (kind: ListKind | undefined, s: Deals) => s.dealValueBy?.[kind ?? 'clinic'] ?? s.dealValue
+
 /** What the deal is worth, € a month: the clinic's own value, else the default in Settings. */
-export const dealValue = (c: Contact, s: Pick<Settings, 'dealValue'>) => c.value ?? s.dealValue
+export const dealValue = (c: Contact, s: Deals) => c.value ?? defaultDeal(c.kind, s)
+
+/** Where a result puts the contact, in the words of the Pipeline screen. */
+export function landsIn(c: Contact): string {
+  const p = pipeStage(c)
+  if (p) return PIPELINE.find((x) => x.stage === p)!.label
+  return { attempted: 'Trying to reach', paused: 'Paused', lost: 'Lost', dnc: 'Do not call', invalid: 'Wrong number' }[c.stage as string] ?? STAGE_LABEL[c.stage]
+}
 
 /** "2,497 €" */
 export const eur = (n: number) => `${Math.round(n).toLocaleString('en-GB')} €`
@@ -68,7 +80,7 @@ export interface PipelineSummary {
 }
 
 /** Counts and € totals per stage. Contacts in each stage come in the order of their next step. */
-export function summarizePipeline(contacts: Contact[], s: Pick<Settings, 'dealValue'>): PipelineSummary {
+export function summarizePipeline(contacts: Contact[], s: Deals): PipelineSummary {
   const stages = Object.fromEntries(PIPELINE.map((p) => [p.stage, { contacts: [], value: 0 }])) as unknown as Record<PipeStage, StageTotal>
   const out: PipelineSummary = { stages, open: { count: 0, value: 0 }, cold: 0, lost: 0, dnc: 0, invalid: 0 }
   for (const c of contacts) {

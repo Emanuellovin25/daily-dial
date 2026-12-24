@@ -41,8 +41,21 @@ export interface Base {
   deleted?: 0 | 1
 }
 
+/** Who a list holds. It decides the call scripts and the default value of a deal. */
+export type ListKind = 'clinic' | 'trade' | 'partner'
+
+export const KIND_LABEL: Record<ListKind, string> = {
+  clinic: 'Clinics',
+  trade: 'Contractors',
+  partner: 'Partners',
+}
+
 export interface Contact extends Base {
   phone: string
+  /** Other numbers of the same business, from the file. */
+  phones?: string[]
+  /** Missing on contacts from before lists had a type: they count as clinics. */
+  kind?: ListKind
   company: string
   person?: string
   email?: string
@@ -91,6 +104,7 @@ export interface Contact extends Base {
 export interface CallList extends Base {
   name: string
   source?: string
+  kind?: ListKind
   script?: string
   active: boolean
   createdAt: string
@@ -153,12 +167,18 @@ export interface Settings extends Base {
   company?: string
   /** Your own wording of the call scripts, by step. A missing one means the built-in text. */
   scripts: Partial<Record<ScriptKey, string>>
+  /** The same for contractors and partners. */
+  scriptsBy?: Partial<Record<ListKind, Partial<Record<ScriptKey, string>>>>
+  /** Company name said to contractors or partners, when it is not the usual one. */
+  companyBy?: Partial<Record<ListKind, string>>
   /** Quick notes added with one tap. */
   chips: string[]
   /** On a computer, copy the next number to the clipboard after each call. */
   autoCopy: boolean
   /** What a new client is worth, € a month, unless the clinic has its own value. */
   dealValue: number
+  /** The same for contractors or partners, when it is not the usual one. */
+  dealValueBy?: Partial<Record<ListKind, number>>
   /** Settings format version, for one-time upgrades. */
   v?: number
 }

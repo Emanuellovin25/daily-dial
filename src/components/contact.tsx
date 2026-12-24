@@ -4,13 +4,14 @@ import { LOOM_CALLS, OUTCOMES, OUTCOME_LABEL, REASONS, STAGE_LABEL, type Contact
 import { addDays, atTime, dayKey, fmtDate, fmtWhen, fromLocalInput } from '../lib/dates'
 import { addCallDays, calOf, callDayLabel, nextCallDay, quickTimes, type Cal } from '../lib/calendar'
 import type { CallDetails } from '../lib/actions'
-import { scriptText, toggleChip } from '../lib/scripts'
+import { markDialed } from '../lib/session'
+import { personName, scriptText, toggleChip } from '../lib/scripts'
 import { updateContact } from '../db'
 import { loomDue, loomDueAt, loomLink, markLoomSent } from '../lib/pipeline'
 import { openStatus } from '../lib/hours'
 import { formatPhone } from '../lib/phone'
 import { Badge, Button, Field, cx, go, inputCls, useToast, type Tone } from './ui'
-import { nextCallNo, type QueueKind } from '../lib/queue'
+import { inRound, isOpen, nextCallNo, type QueueKind } from '../lib/queue'
 
 export const STAGE_TONE: Record<Stage, Tone> = {
   new: 'blue',
@@ -32,6 +33,31 @@ export function OpenBadge({ hours, now }: { hours?: string; now: Date }) {
   const s = openStatus(hours, now)
   if (s.state === 'unknown') return null
   return <Badge tone={s.state === 'open' ? 'green' : 'slate'}>{s.label}</Badge>
+}
+
+/** Opens the call screen on this contact while the phone dials, so the result can be picked right after. */
+export function startCall(id: string) {
+  markDialed(id)
+  go(`session/${id}`)
+}
+
+/** What the file said about the business that has no field of its own. */
+export function FileInfo({ c, className }: { c: Contact; className?: string }) {
+  const extras = Object.entries(c.extras ?? {}).filter(([, v]) => v)
+  if (!extras.length) return null
+  return (
+    <details className={className}>
+      <summary className="cursor-pointer text-sm font-medium">More info from the file ({extras.length})</summary>
+      <dl className="mt-2 divide-y divide-slate-100 text-sm dark:divide-slate-800">
+        {extras.map(([k, v]) => (
+          <div key={k} className="py-2">
+            <dt className="text-xs text-slate-500">{k}</dt>
+            <dd className="break-words">{v}</dd>
+          </div>
+        ))}
+      </dl>
+    </details>
+  )
 }
 
 export function ContactRow({ c, kind, now, rounds }: { c: Contact; kind?: QueueKind; now: Date; rounds?: number }) {
@@ -64,13 +90,16 @@ export function ContactRow({ c, kind, now, rounds }: { c: Contact; kind?: QueueK
           <OpenBadge hours={c.hours} now={now} />
         </div>
       </button>
-      <a
-        href={`tel:${c.phone}`}
-        aria-label={`Call ${c.company}`}
-        className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950 dark:text-emerald-300"
-      >
-        <Phone size={18} />
-      </a>
+      {isOpen(c) && (
+        <a
+          href={`tel:${c.phone}`}
+          onClick={() => startCall(c.id)}
+          aria-label={`Call ${c.company}`}
+          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950 dark:text-emerald-300"
+        >
+          <Phone size={18} />
+        </a>
+      )}
       <ChevronRight size={18} className="shrink-0 text-slate-400" aria-hidden />
     </div>
   )
@@ -125,6 +154,31 @@ const OUTCOME_STYLE: Partial<Record<Outcome, string>> = {
 /** Columns each button takes in a 6-column grid: 2 on the first row, 3 on the second, 2 on the last. */
 const SPAN: Record<string, string> = { no_answer: 'col-span-3', gatekeeper: 'col-span-3', dnc: 'col-span-3', wrong_number: 'col-span-3' }
 
+/** Where each result sends the contact, said on its button. */
+export function goesTo(o: Outcome, c: Contact, rounds: number): string {
+  switch (o) {
+    case 'no_answer':
+    case 'busy':
+    case 'gatekeeper':
+      if (c.stage === 'loom') return loomCallNo(c) >= LOOM_CALLS ? 'Paused' : `Call ${loomCallNo(c) + 1} of ${LOOM_CALLS}`
+      if (!inRound(c)) return 'Stays, call again'
+      return nextCallNo(c) >= rounds ? 'Paused' : `Call ${nextCallNo(c) + 1} of ${rounds}`
+    case 'callback':
+      return ['test', 'loom', 'demo', 'proposal'].includes(c.stage) ? `Stays in ${STAGE_LABEL[c.stage]}` : 'Interested'
+    case 'test':
+      return 'Test'
+    case 'demo':
+      return 'Meeting'
+    case 'dnc':
+      return 'Do not call'
+    default:
+      return 'Out of the list'
+  }
+}
+
+/** A second tap this soon after a save is the same tap: it must not land on the next contact. */
+const TAP_MS = 700
+
 /** Results that open a short form before saving. */
 const WITH_FORM: Outcome[] = ['callback', 'test', 'demo', 'dnc']
 
@@ -138,7 +192,10 @@ interface Form {
   to: string
   err: string
 }
-const blank = (c: Contact): Form => ({ date: '', time: '', dm: false, reason: '', who: c.person ?? '', channel: 'WhatsApp', to: '', err: '' })
+/** Who the test message pretends to be. */
+export const asWho = (c: Contact) => ((c.kind ?? 'clinic') === 'clinic' ? 'patient' : 'customer')
+
+const blank = (c: Contact): Form => ({ date: '', time: '', dm: false, reason: '', who: personName(c), channel: 'WhatsApp', to: '', err: '' })
 
 /**
  * Note, quick notes and the seven results. Most results save in one tap; call back, meeting,
@@ -161,7 +218,7 @@ export function OutcomePanel({
   settings: Settings
   note: string
   setNote: (s: string) => void
-  onSave: (o: Outcome, d: CallDetails) => void
+  onSave: (o: Outcome, d: CallDetails) => void | Promise<void>
   hotkeys?: boolean
   noteRef?: Ref<HTMLTextAreaElement>
   heading?: string
@@ -191,12 +248,23 @@ export function OutcomePanel({
   const set = (p: Partial<Form>) => setF((x) => ({ ...x, ...p, err: '' }))
   const base = (): CallDetails => ({ note: note.trim() || undefined })
   // The form closes once the result is saved.
-  const done = (o: Outcome, d: CallDetails) => {
+  const saving = useRef(false)
+  const savedAt = useRef(0)
+  const tooSoon = () => saving.current || Date.now() - savedAt.current < TAP_MS
+  const done = async (o: Outcome, d: CallDetails) => {
+    if (tooSoon()) return
+    saving.current = true
     setOpen(null)
-    onSave(o, d)
+    try {
+      await onSave(o, d)
+    } finally {
+      saving.current = false
+      savedAt.current = Date.now()
+    }
   }
 
   const pick = (o: Outcome) => {
+    if (tooSoon()) return
     if (WITH_FORM.includes(o)) {
       setOpen((cur) => (cur === o ? null : o))
       setF((x) => ({ ...x, err: '', date: x.date || dayKey(nextCallDay(now, cal, true)) }))
@@ -239,6 +307,8 @@ export function OutcomePanel({
     return () => window.removeEventListener('keydown', onKey)
   }, [hotkeys])
 
+  // The dental note reads right for contractors and partners too.
+  const chips = settings.chips.map((c) => (c === 'Doctor decides' && (contact.kind ?? 'clinic') !== 'clinic' ? 'Owner decides' : c))
   const chipOn = (c: string) => note.split(/;\s*/).map((x) => x.trim()).includes(c)
   const quick = (o: 'callback' | 'demo') => (
     <div>
@@ -291,8 +361,8 @@ export function OutcomePanel({
         className={cx(inputCls, 'resize-none')}
       />
       {settings.chips.length > 0 && (
-        <div className="-mx-1 mt-2 flex gap-1.5 overflow-x-auto px-1 pb-1 [scrollbar-width:none]" role="group" aria-label="Quick notes">
-          {settings.chips.map((c) => (
+        <div className="-mx-1 mt-2 flex gap-1.5 overflow-x-auto px-1 py-1 [scrollbar-width:none]" role="group" aria-label="Quick notes">
+          {chips.map((c) => (
             <button
               key={c}
               type="button"
@@ -327,6 +397,7 @@ export function OutcomePanel({
           >
             {hotkeys && fine && <kbd className="absolute left-1.5 top-1 font-sans text-[10px] text-slate-400">{i + 1}</kbd>}
             {OUTCOME_LABEL[o]}
+            <span className="mt-0.5 block text-xs font-normal text-slate-500 dark:text-slate-400">{goesTo(o, contact, settings.maxAttempts)}</span>
           </button>
         ))}
       </div>
@@ -353,7 +424,7 @@ export function OutcomePanel({
           )}
           {open === 'test' && (
             <>
-              <p className="text-sm text-slate-600 dark:text-slate-300">Ask them to agree to all three: the test as a patient, the video, and a call after. It is saved with the date and time.</p>
+              <p className="text-sm text-slate-600 dark:text-slate-300">Ask them to agree to all three: the test as a {asWho(contact)}, the video, and a call after. It is saved with the date and time.</p>
               <div className="grid grid-cols-2 gap-2">
                 <Field label="Who agreed">
                   <input value={f.who} onChange={(e) => set({ who: e.target.value })} className={inputCls} />
@@ -421,7 +492,7 @@ export function PatientTest({ c, settings, now, compact }: { c: Contact; setting
   const [err, setErr] = useState('')
   useEffect(() => setReply(c.testReply ?? ''), [c.id, c.testReply])
   useEffect(() => setUrl(c.loomUrl ?? ''), [c.id, c.loomUrl])
-  const msg = scriptText('test', settings)
+  const msg = scriptText('test', settings, c.kind)
   const patch = (p: Partial<Contact>) => updateContact(c.id, (cur) => ({ ...cur, ...p }))
   const ids = `pt-${compact ? 'c' : 'f'}-${c.id}`
 
@@ -455,7 +526,7 @@ export function PatientTest({ c, settings, now, compact }: { c: Contact; setting
           {c.company}
         </button>
       ) : (
-        <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Test as a patient</h2>
+        <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Test as a {asWho(c)}</h2>
       )}
       {c.consent ? (
         <p className="text-slate-600 dark:text-slate-300">
@@ -468,7 +539,7 @@ export function PatientTest({ c, settings, now, compact }: { c: Contact; setting
       )}
       {!c.testSentAt && !c.loomAt ? (
         <>
-          {!compact && <p className="text-slate-600 dark:text-slate-300">Send it in the evening, as a patient, to the clinic's own WhatsApp. Don't invent symptoms and don't book a real appointment.</p>}
+          {!compact && <p className="text-slate-600 dark:text-slate-300">Send it in the evening, as a {asWho(c)}, to their own WhatsApp. {asWho(c) === 'patient' ? "Don't invent symptoms and don't book a real appointment." : "Don't book a real visit."}</p>}
           <blockquote lang="es" className="border-l-4 border-slate-300 pl-3 text-[15px] italic dark:border-slate-600">
             {msg}
           </blockquote>

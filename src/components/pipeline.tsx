@@ -3,7 +3,7 @@ import { CalendarPlus, Check, X } from 'lucide-react'
 import { updateContact } from '../db'
 import { fmtWhen } from '../lib/dates'
 import { download, meetingIcs } from '../lib/ics'
-import { MOVE_LABEL, PIPELINE, dealValue, eur, moveStage, parseValue, pipeStage, proposalLater, type Move, type PipeStage } from '../lib/pipeline'
+import { MOVE_LABEL, PIPELINE, dealValue, defaultDeal, eur, moveStage, parseValue, pipeStage, proposalLater, type Move, type PipeStage } from '../lib/pipeline'
 import type { Contact, Outcome, Settings } from '../types'
 import { Button, Card, cx, inputCls, useToast } from './ui'
 
@@ -137,14 +137,14 @@ export function ValueField({ c, settings }: { c: Contact; settings: Settings }) 
           }}
           onBlur={commit}
           onKeyDown={(e) => e.key === 'Enter' && commit()}
-          placeholder={String(settings.dealValue)}
+          placeholder={String(defaultDeal(c.kind, settings))}
           aria-invalid={!!err || undefined}
           aria-describedby={`${id}-hint`}
           className={cx(inputCls, 'w-32! text-right tabular-nums')}
         />
       </div>
       <p id={`${id}-hint`} className={cx('mt-1 text-right text-xs', err ? 'font-medium text-red-700 dark:text-red-400' : 'text-slate-500')} role={err ? 'alert' : undefined}>
-        {err || (c.value === undefined ? `Empty: the default, ${eur(settings.dealValue)}` : `Default in Settings: ${eur(settings.dealValue)}`)}
+        {err || (c.value === undefined ? `Empty: the default, ${eur(defaultDeal(c.kind, settings))}` : `Default in Settings: ${eur(defaultDeal(c.kind, settings))}`)}
       </p>
     </div>
   )

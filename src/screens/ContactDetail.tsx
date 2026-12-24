@@ -7,12 +7,12 @@ import { fmtWhen, fromLocalInput, toLocalInput } from '../lib/dates'
 import { calOf, halfStart } from '../lib/calendar'
 import { todayHours } from '../lib/hours'
 import { formatPhone } from '../lib/phone'
-import { MOVE_LABEL, moveStage, type Move } from '../lib/pipeline'
+import { MOVE_LABEL, landsIn, moveStage, type Move } from '../lib/pipeline'
 import { OUTCOME_LABEL, STAGE_LABEL, type Contact, type Outcome, type Stage } from '../types'
 import { Badge, Button, Card, Field, PageHeader, Sheet, cx, inputCls, useNow, useSettings, useToast } from '../components/ui'
-import { ContactFacts, OutcomePanel, PatientTest, presetDates } from '../components/contact'
+import { ContactFacts, FileInfo, OutcomePanel, PatientTest, presetDates, startCall } from '../components/contact'
 import { MeetingSaved, PipelineCard } from '../components/pipeline'
-import { nextCallNo } from '../lib/queue'
+import { isOpen, nextCallNo } from '../lib/queue'
 
 const STAGES: Stage[] = ['new', 'attempted', 'paused', 'talked', 'interested', 'test', 'loom', 'demo', 'proposal', 'won', 'lost', 'dnc', 'invalid']
 
@@ -62,7 +62,8 @@ export default function ContactDetail({ id }: { id: string }) {
     const undo = await logCall(c, o, opts)
     setNote('')
     setMeetingSaved(o === 'demo')
-    toast(`Logged: ${OUTCOME_LABEL[o]}`, {
+    const after = await db.contacts.get(c.id)
+    toast(`${OUTCOME_LABEL[o]} → ${landsIn(after ?? c)}`, {
       label: 'Undo',
       run: () => {
         setMeetingSaved(false)
@@ -73,7 +74,6 @@ export default function ContactDetail({ id }: { id: string }) {
 
   const hoursToday = todayHours(c.hours, now)
   const memberOf = (lists ?? []).filter((l) => c.listIds.includes(l.id) && !l.deleted)
-  const extras = Object.entries(c.extras ?? {}).filter(([, v]) => v)
 
   return (
     <>
@@ -94,12 +94,25 @@ export default function ContactDetail({ id }: { id: string }) {
               </a>
             )}
           </div>
-          <a
-            href={`tel:${c.phone}`}
-            className="flex h-14 items-center justify-center gap-2 rounded-2xl bg-emerald-600 text-lg font-semibold text-white hover:bg-emerald-700"
-          >
-            <Phone size={20} aria-hidden /> {formatPhone(c.phone)}
-          </a>
+          {isOpen(c) || c.stage === 'won' ? (
+            [c.phone, ...(c.phones ?? [])].map((p, i) => (
+              <a
+                key={p}
+                href={`tel:${p}`}
+                onClick={() => isOpen(c) && startCall(c.id)}
+                className={cx(
+                  'flex items-center justify-center gap-2 rounded-2xl font-semibold',
+                  i ? 'h-11 ring-1 ring-slate-300 hover:bg-slate-50 dark:ring-slate-700 dark:hover:bg-slate-800' : 'h-14 bg-emerald-600 text-lg text-white hover:bg-emerald-700',
+                )}
+              >
+                <Phone size={i ? 16 : 20} aria-hidden /> {formatPhone(p)}
+              </a>
+            ))
+          ) : (
+            <p className="text-sm text-slate-600 dark:text-slate-300">
+              {formatPhone(c.phone)} · {STAGE_LABEL[c.stage]}
+            </p>
+          )}
         </Card>
 
         <Card className="space-y-3 p-4">
@@ -232,19 +245,7 @@ export default function ContactDetail({ id }: { id: string }) {
           </Card>
         </section>
 
-        {extras.length > 0 && (
-          <details className="rounded-2xl bg-white ring-1 ring-slate-200 dark:bg-slate-900 dark:ring-slate-800">
-            <summary className="cursor-pointer px-4 py-3 text-sm font-medium">More info from the file ({extras.length})</summary>
-            <dl className="divide-y divide-slate-100 px-4 pb-2 text-sm dark:divide-slate-800">
-              {extras.map(([k, v]) => (
-                <div key={k} className="py-2">
-                  <dt className="text-xs text-slate-500">{k}</dt>
-                  <dd className="break-words">{v}</dd>
-                </div>
-              ))}
-            </dl>
-          </details>
-        )}
+        <FileInfo c={c} className="rounded-2xl bg-white px-4 py-3 ring-1 ring-slate-200 dark:bg-slate-900 dark:ring-slate-800" />
 
         <div className="flex flex-wrap gap-2 pt-2">
           {c.stage !== 'dnc' && (

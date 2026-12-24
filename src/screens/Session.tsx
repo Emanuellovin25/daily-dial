@@ -2,17 +2,18 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { Check, Copy, ExternalLink, MapPin, Phone, SkipForward, X } from 'lucide-react'
 import { db, saveOne } from '../db'
-import { addMoreToPlan, ensurePlan, loadToday, logCall, undoCall, type CallDetails, type Undo } from '../lib/actions'
-import { fmtWhen, iso, uid } from '../lib/dates'
+import { addMoreToPlan, ensurePlan, logCall, undoCall, type CallDetails, type Undo } from '../lib/actions'
+import { fmtWhen, iso } from '../lib/dates'
 import { todayHours } from '../lib/hours'
 import { nextSession } from '../lib/ics'
 import { formatPhone } from '../lib/phone'
-import { inRound, nextCallNo, sessionOrder, type QueueKind } from '../lib/queue'
-import { loomLink } from '../lib/pipeline'
+import { inRound, nextCallNo, type QueueKind } from '../lib/queue'
+import { landsIn, loomLink } from '../lib/pipeline'
+import { buildOrder, closeSession, markDialed, openSession, patchSession, refreshAhead, savedSession, type Item } from '../lib/session'
 import { SCRIPT_NAME, fillScript, openerFor, scriptText } from '../lib/scripts'
 import { CONNECTED, LOOM_CALLS, OUTCOME_LABEL, STAGE_LABEL, type Call, type Contact, type Outcome } from '../types'
 import { Badge, Button, Card, cx, go, useNow, useSettings, useToast } from '../components/ui'
-import { ContactFacts, MOD, OutcomePanel, STAGE_TONE, finePointer, loomCallNo } from '../components/contact'
+import { ContactFacts, FileInfo, MOD, OutcomePanel, STAGE_TONE, finePointer, loomCallNo } from '../components/contact'
 import { MeetingSaved, StageSteps } from '../components/pipeline'
 
 const DRAFTS = 'dd-drafts'
@@ -32,13 +33,16 @@ function kindLabel(c: Contact, kind: QueueKind, max: number, now: Date) {
   return `${c.stage === 'new' ? 'New · c' : 'C'}all ${nextCallNo(c)} of ${max}`
 }
 
-export default function Session() {
+/** `startId`: the contact whose call was tapped on another screen; it comes first. */
+export default function Session({ startId }: { startId?: string }) {
   const settings = useSettings()
   const toast = useToast()
   const now = useNow(1000)
-  const [sessionId] = useState(uid)
-  const startedAt = useRef(new Date())
-  const [order, setOrder] = useState<{ id: string; kind: QueueKind }[] | null>(null)
+  // Goes on with the session the phone closed during a call, if there is one.
+  const [resumed] = useState(openSession)
+  const sessionId = resumed.sessionId
+  const startedAt = useRef(new Date(resumed.startedAt))
+  const [order, setOrder] = useState<Item[] | null>(null)
   const [idx, setIdx] = useState(0)
   const [ended, setEnded] = useState(false)
   // Notes typed but not saved yet, per contact. They survive skipping, going back and a reload.
@@ -47,21 +51,22 @@ export default function Session() {
   const [back, setBack] = useState(false)
   // The last meeting set in this session, with its calendar file one tap away.
   const [meeting, setMeeting] = useState<Contact | null>(null)
-  const dialed = useRef<{ id: string; at: number } | null>(null)
   const lastUndo = useRef<(() => void) | null>(null)
   const noteRef = useRef<HTMLTextAreaElement>(null)
   const outcomesRef = useRef<HTMLDivElement>(null)
   const fine = finePointer()
 
-  const build = async () => {
+  const build = async (firstId?: string, skipped?: string[]) => {
     await ensurePlan(new Date())
-    const data = await loadToday(new Date())
-    return sessionOrder(data?.queue ?? [], new Date()).map((q) => ({ id: q.contact.id, kind: q.kind }))
+    return buildOrder(firstId, skipped)
   }
 
   useEffect(() => {
-    saveOne('sessions', { id: sessionId, updatedAt: iso(), startedAt: startedAt.current.toISOString(), calls: 0 })
-    build().then(setOrder)
+    const start = async () => {
+      if (!(await db.sessions.get(sessionId))) await saveOne('sessions', { id: sessionId, updatedAt: iso(), startedAt: startedAt.current.toISOString(), calls: 0 })
+      setOrder(await build(startId ?? resumed.currentId, resumed.skipped))
+    }
+    start()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -74,7 +79,12 @@ export default function Session() {
   }, [drafts])
 
   const current = order?.[idx]
-  const contact = useLiveQuery(() => (current ? db.contacts.get(current.id) : undefined), [current?.id])
+  const found = useLiveQuery(() => (current ? db.contacts.get(current.id) : undefined), [current?.id])
+  // While the next contact loads, the query still holds the one before: never show or save that one.
+  const contact = found?.id === current?.id ? found : undefined
+  useEffect(() => {
+    if (current) patchSession({ currentId: current.id })
+  }, [current?.id])
   const history = useLiveQuery(
     () => (current ? db.calls.where('contactId').equals(current.id).reverse().sortBy('at') : ([] as Call[])),
     [current?.id],
@@ -107,15 +117,16 @@ export default function Session() {
   // On the phone: coming back to the app after tapping Call brings up the results.
   useEffect(() => {
     const vis = () => {
-      const d = dialed.current
-      if (document.visibilityState !== 'visible' || !d || d.id !== current?.id || Date.now() - d.at < 3000) return
-      dialed.current = null
+      const d = savedSession()?.dialed
+      if (document.visibilityState !== 'visible' || !d || d.id !== contact?.id || Date.now() - new Date(d.at).getTime() < 3000) return
       setBack(true)
       requestAnimationFrame(() => outcomesRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' }))
     }
+    // Also when the phone closed the app during the call and it opens again here.
+    vis()
     document.addEventListener('visibilitychange', vis)
     return () => document.removeEventListener('visibilitychange', vis)
-  }, [current?.id])
+  }, [contact?.id])
 
   const slot = useMemo(() => nextSession(settings.slots, startedAt.current, settings.holidays), [settings.slots, settings.holidays])
   const plannedMin = slot && slot.start <= startedAt.current ? Math.round((slot.end.getTime() - startedAt.current.getTime()) / 60000) : 60
@@ -124,6 +135,7 @@ export default function Session() {
   const ss = String(elapsed % 60).padStart(2, '0')
 
   const finish = async () => {
+    closeSession()
     const s = await db.sessions.get(sessionId)
     if (s) await saveOne('sessions', { ...s, endedAt: iso() })
     setEnded(true)
@@ -146,45 +158,54 @@ export default function Session() {
     const typed = note
     setDrafts(({ [id]: _, ...rest }) => rest)
     const at = idx
-    const nextItem = order[idx + 1]
+    patchSession({ dialed: undefined })
+    const after = await db.contacts.get(id)
+    const ahead = await refreshAhead(order, idx, savedSession()?.skipped)
+    const nextItem = ahead[idx + 1]
     const nextContact = nextItem ? await db.contacts.get(nextItem.id) : undefined
-    if (outcome === 'demo') setMeeting((await db.contacts.get(id)) ?? null)
+    if (outcome === 'demo') setMeeting(after ?? null)
     const run = async () => {
       lastUndo.current = null
       setMeeting((m) => (m?.id === id ? null : m))
       await undoCall(undo, sessionId)
       setDrafts((x) => ({ ...x, [id]: typed }))
+      openSession()
       setEnded(false)
       setIdx(at)
     }
     lastUndo.current = run
-    toast(`${OUTCOME_LABEL[outcome]}${d.followUpAt ? ` · ${fmtWhen(d.followUpAt)}` : ''}${nextContact ? ` · Next: ${nextContact.company}` : ''}`, { label: 'Undo', run })
+    const when = after?.followUpAt ?? after?.retryAt
+    toast(`${contact.company} → ${after ? landsIn(after) : OUTCOME_LABEL[outcome]}${when ? ` · ${fmtWhen(when)}` : ''}`, { label: 'Undo', run })
     if (nextContact && fine && settings.autoCopy) copy(nextContact.phone, nextContact.id, true)
-    next()
+    setOrder(ahead)
+    next(ahead)
   }
 
   /** Undo of a meeting or proposal step: puts the clinic back as it was and returns to it. */
   const restore = async (before: Contact, at: number) => {
     lastUndo.current = null
     await saveOne('contacts', before)
+    openSession()
     setEnded(false)
     setIdx(at)
   }
   /** After a meeting or proposal step (no call is logged), on to the next clinic. */
   const moved = (before: Contact) => {
     const at = idx
+    patchSession({ dialed: undefined })
     lastUndo.current = () => restore(before, at)
     next()
   }
 
-  const next = () => {
-    if (order && idx + 1 >= order.length) finish()
-    else setIdx((i) => i + 1)
+  const next = (list = order) => {
+    if (list && idx + 1 >= list.length) finish()
+    else setIdx(idx + 1)
   }
 
   const skip = () => {
     if (!order || !current) return
     if (idx + 1 >= order.length) return toast('That was the last one')
+    patchSession({ dialed: undefined, skipped: [...(savedSession()?.skipped ?? []).filter((x) => x !== current.id), current.id] })
     setOrder([...order.slice(0, idx), ...order.slice(idx + 1), current])
   }
 
@@ -240,6 +261,7 @@ export default function Session() {
             className="w-full"
             onClick={async () => {
               await addMoreToPlan(10)
+              openSession()
               const o = await build()
               setOrder(o)
               setIdx(0)
@@ -257,7 +279,7 @@ export default function Session() {
     )
   }
 
-  if (!order || !contact || !current) return <div className="p-8 text-center text-slate-500">Loading…</div>
+  if (!order || !contact || !current) return <div className="pt-safe p-8 text-center text-slate-500">Loading…</div>
 
   const listNames = (lists ?? []).filter((l) => contact.listIds.includes(l.id))
   const listScript = listNames.find((l) => l.script)
@@ -270,7 +292,7 @@ export default function Session() {
       ? { at: contact.lastCallAt, text: contact.followUpNote }
       : noted && { at: noted.at, text: noted.note! }
   const opener = openerFor(contact, current.kind === 'followup')
-  const fill = (k: Parameters<typeof scriptText>[0]) => fillScript(scriptText(k, settings), contact, settings, now)
+  const fill = (k: Parameters<typeof scriptText>[0]) => fillScript(scriptText(k, settings, contact.kind), contact, settings, now)
   const max = settings.maxAttempts
   const done = inRound(contact) && contact.stage !== 'paused' ? Math.min(contact.step ?? contact.attempts, max) : 0
 
@@ -295,7 +317,7 @@ export default function Session() {
         </div>
       </div>
 
-      <div className="flex-1 space-y-3 px-4 pb-6">
+      <div className="pb-safe flex-1 space-y-3 px-4">
         {meeting && <MeetingSaved c={meeting} now={now} onClose={() => setMeeting(null)} />}
         <Card className="p-4">
           <div className="flex items-start justify-between gap-2">
@@ -368,7 +390,7 @@ export default function Session() {
         <div className="flex gap-2">
           <a
             href={`tel:${contact.phone}`}
-            onClick={() => (dialed.current = { id: contact.id, at: Date.now() })}
+            onClick={() => markDialed(contact.id)}
             className="flex h-16 flex-1 items-center justify-center gap-2 rounded-2xl bg-emerald-600 text-lg font-semibold text-white hover:bg-emerald-700 active:bg-emerald-800"
           >
             <Phone size={22} aria-hidden /> {formatPhone(contact.phone)}
@@ -395,6 +417,22 @@ export default function Session() {
             <SkipForward size={22} />
           </button>
         </div>
+
+        {!!contact.phones?.length && (
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            <span className="text-slate-500">Other numbers</span>
+            {contact.phones.map((p) => (
+              <a
+                key={p}
+                href={`tel:${p}`}
+                onClick={() => markDialed(contact.id)}
+                className="inline-flex min-h-11 items-center gap-1.5 rounded-xl bg-white px-3 font-medium ring-1 ring-slate-300 hover:bg-slate-50 dark:bg-slate-900 dark:ring-slate-700"
+              >
+                <Phone size={14} aria-hidden /> {formatPhone(p)}
+              </a>
+            ))}
+          </div>
+        )}
 
         <Card className="space-y-3 p-4">
           <div>
@@ -436,6 +474,7 @@ export default function Session() {
               <p className="mt-1 whitespace-pre-wrap text-[15px] leading-relaxed">{settings.opener}</p>
             </details>
           )}
+          <FileInfo c={contact} className="text-slate-600 dark:text-slate-300" />
           {(!settings.me?.trim() || !settings.company?.trim()) && (
             <a href="#/settings" className="block text-sm font-medium text-sky-700 underline underline-offset-2 dark:text-sky-400">
               Add your name and company in Settings

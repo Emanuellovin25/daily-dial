@@ -20,6 +20,10 @@ create index if not exists records_user_seq on public.records (user_id, seq);
 create or replace function public.records_bump_seq() returns trigger
 language plpgsql set search_path = '' as $$
 begin
+  -- An older copy (a phone that was offline) never replaces a newer one.
+  if new.updated_at collate "C" < old.updated_at collate "C" then
+    return null;
+  end if;
   new.seq := nextval('public.records_seq');
   return new;
 end $$;

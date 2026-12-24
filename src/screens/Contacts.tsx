@@ -9,10 +9,11 @@ import { ContactRow } from '../components/contact'
 
 const FILTERS: (Stage | 'all' | 'followup')[] = ['all', 'followup', 'interested', 'test', 'loom', 'demo', 'proposal', 'talked', 'attempted', 'new', 'paused', 'won', 'lost', 'dnc', 'invalid']
 
-export default function Contacts() {
+/** `show`: the stage to start with, when another screen links here. */
+export default function Contacts({ show }: { show?: string }) {
   const now = useNow(60_000)
   const [q, setQ] = useState('')
-  const [stage, setStage] = useState<(typeof FILTERS)[number]>('all')
+  const [stage, setStage] = useState<(typeof FILTERS)[number]>(FILTERS.find((f) => f === show) ?? 'all')
   const [list, setList] = useState('')
   const [limit, setLimit] = useState(50)
   const query = useDeferredValue(q)

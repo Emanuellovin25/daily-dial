@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { BarChart3, Home, Kanban, List, Settings as Cog, Users } from 'lucide-react'
-import { cx } from './components/ui'
+import { cx, go } from './components/ui'
+import { savedSession } from './lib/session'
 import Today from './screens/Today'
 import Session from './screens/Session'
 import Contacts from './screens/Contacts'
@@ -36,12 +37,19 @@ const TABS = [
 export default function App() {
   const [page, arg] = useRoute()
 
-  if (page === 'session') return <Session />
+  // The phone may have closed the app during a call: open it again on that call, to pick the result.
+  useEffect(() => {
+    const d = savedSession()?.dialed
+    if (d && page !== 'session') go('session')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  if (page === 'session') return <Session key={arg} startId={arg} />
 
   let screen
   switch (page) {
     case 'contacts':
-      screen = <Contacts />
+      screen = <Contacts key={arg} show={arg} />
       break
     case 'contact':
       screen = <ContactDetail id={arg} />
